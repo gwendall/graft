@@ -120,7 +120,7 @@ export interface DoctorReport {
 }
 
 export interface WatchEvent {
-  type: "watching" | "synced" | "removed" | "skipped-dirty" | "source-missing" | "source-restored" | "error";
+  type: "watching" | "synced" | "removed" | "skipped-dirty" | "manifest-deferred" | "source-missing" | "source-restored" | "error";
   mount: string;
   file?: string;
   srcRoot?: string;
@@ -192,7 +192,7 @@ export function stampProvenanceHeader(
 export function stripProvenanceHeader(text: string, relPath: string): string;
 export function hashCanonicalBuffer(buf: Buffer, relPath: string, opts?: { stripHeader?: boolean }): string;
 export function hasConflictMarkers(buf: Buffer): boolean;
-export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | null;
+export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | "jsx" | null;
 export function walkFilteredFiles(rootDir: string, opts?: { include?: string[]; exclude?: string[] }): string[];
 export function matchesPatterns(relPath: string, include?: string[], exclude?: string[]): boolean;
 export function globToRegExp(pattern: string): RegExp;

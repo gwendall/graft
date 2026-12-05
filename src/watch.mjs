@@ -162,6 +162,7 @@ export function watchMounts(
             return;
           }
           if (resolvedCommit) m.commit = resolvedCommit;
+          delete m.fileCommits;
           m.files = snapshotFiles;
         } else {
           m.files = m.files ?? Object.create(null);
@@ -291,7 +292,14 @@ export function watchMounts(
           } catch {
             return;
           }
-          if (!dstStat.isFile()) return;
+          if (!dstStat.isFile()) {
+            const wasSkipped = lastSkippedKey.delete(rel);
+            knownHashes.delete(rel);
+            if (wasSkipped && updateManifest) {
+              persistManifestIfRequested(rel, null, null, { removed: true });
+            }
+            return;
+          }
           const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel, { stripHeader });
           const expectedHash = knownHashes.get(rel);
           if (localHash === expectedHash || force) {
@@ -529,12 +537,20 @@ export function watchMounts(
 
         let tickNeedsManifestCheck = false;
 
-        // Reconcile any previously skipped deletions that the user has now resolved locally!
+        // Reconcile any previously skipped deletions or transient dir-conflicts once upstream deletes the file!
         for (const skippedRel of [...lastSkippedKey.keys()]) {
-          if (!currentSet.has(skippedRel) && !exactPathExists(dstRoot, skippedRel)) {
-            lastSkippedKey.delete(skippedRel);
-            knownHashes.delete(skippedRel);
-            tickNeedsManifestCheck = true;
+          if (!currentSet.has(skippedRel)) {
+            let isDstRegularFile = false;
+            if (exactPathExists(dstRoot, skippedRel)) {
+              try {
+                isDstRegularFile = fs.lstatSync(path.join(dstRoot, skippedRel)).isFile();
+              } catch {}
+            }
+            if (!isDstRegularFile) {
+              lastSkippedKey.delete(skippedRel);
+              knownHashes.delete(skippedRel);
+              tickNeedsManifestCheck = true;
+            }
           }
         }
 

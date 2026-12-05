@@ -2890,12 +2890,17 @@ describe("blind-audit Round 15 regressions", () => {
       git(["add", "."], up);
       git(["commit", "-m", "v1"], up);
 
-      // P1-9: pre-existing identically-hashed differently-cased file before addMount -> disk normalized & checkMounts in-sync!
+      // P1-9: pre-existing identically-hashed differently-cased file before addMount -> disk normalized on APFS/NTFS & distinct file preserved on Linux!
       fs.mkdirSync(path.join(app, "vendor/ui"), { recursive: true });
       fs.writeFileSync(path.join(app, "vendor/ui/Config.json"), '{"a":1}\n');
       addMount(app, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui" });
       assert.ok(fs.readdirSync(path.join(app, "vendor/ui")).includes("config.json"));
-      assert.equal(checkMounts(app, { mountName: "ui" })[0].state, "in-sync");
+      const postAddCheck = checkMounts(app, { mountName: "ui" })[0];
+      if (process.platform === "darwin" || process.platform === "win32") {
+        assert.equal(postAddCheck.state, "in-sync");
+      } else {
+        assert.deepEqual(postAddCheck.localAdded, ["Config.json"]);
+      }
 
       // P0-4: symlink at B.ts during batch case-rename (A.ts->a.ts, B.ts->b.ts) must NOT orphan A.ts as .graft-case-*!
       fs.unlinkSync(path.join(app, "vendor/ui/B.ts"));
@@ -3160,6 +3165,352 @@ describe("blind-audit Round 15 regressions", () => {
       for (const r of results) {
         assert.equal(r.code, 0, `Concurrent pull+push failed: ${r.stderr}`);
       }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("blind-audit Round 16 regressions", () => {
+  it("R16-P0-1: withCacheLock dead-PID reclamation maintains strict mutual exclusion across 6 concurrent processes", { timeout: 20_000 }, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-lock-"));
+    const cacheDir = path.join(root, "cache");
+    const logPath = path.join(root, "events.log");
+    try {
+      // Plant a dead-PID stale lock (mtime 5s ago)
+      const lockDir = path.join(cacheDir, "locks", "race-test.lock");
+      fs.mkdirSync(lockDir, { recursive: true });
+      fs.writeFileSync(path.join(lockDir, "pid"), "99999999:stale\n");
+      const past = new Date(Date.now() - 5000);
+      fs.utimesSync(lockDir, past, past);
+
+      const workerScript = `
+        import fs from "node:fs";
+        import { withCacheLock } from ${JSON.stringify(path.resolve(import.meta.dirname, "..", "src/git.mjs"))};
+        const id = process.argv[2];
+        const logPath = process.argv[3];
+        withCacheLock("race-test", () => {
+          fs.appendFileSync(logPath, "ENTER " + id + "\\n");
+          const end = Date.now() + 80;
+          while (Date.now() < end) {}
+          fs.appendFileSync(logPath, "EXIT " + id + "\\n");
+        });
+      `;
+      const workerFile = path.join(root, "worker.mjs");
+      fs.writeFileSync(workerFile, workerScript);
+
+      const { spawn } = await import("node:child_process");
+      const procs = Array.from({ length: 6 }, (_, i) =>
+        new Promise((resolve) => {
+          const p = spawn(process.execPath, [workerFile, String(i), logPath], {
+            env: { ...process.env, GRAFT_CACHE_DIR: cacheDir },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stderr = "";
+          p.stderr.on("data", (d) => { stderr += String(d); });
+          p.on("close", (code) => resolve({ code, stderr }));
+        }),
+      );
+      const outcomes = await Promise.all(procs);
+      for (const o of outcomes) assert.equal(o.code, 0, o.stderr);
+
+      const lines = fs.readFileSync(logPath, "utf8").trim().split("\n");
+      assert.equal(lines.length, 12);
+      let depth = 0;
+      for (const line of lines) {
+        if (line.startsWith("ENTER ")) {
+          depth += 1;
+          assert.equal(depth, 1, `Mutual exclusion violated:\n${lines.join("\n")}`);
+        } else {
+          depth -= 1;
+        }
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R16-P0-2: remote-cache pushMount --branch --remote ignores stale cache refs/heads/<branch> when remote branch is deleted or force-pushed", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-remcache-"));
+    const prevCache = process.env.GRAFT_CACHE_DIR;
+    process.env.GRAFT_CACHE_DIR = path.join(root, "cache");
+    try {
+      const bare = path.join(root, "bare.git");
+      const seed = path.join(root, "seed");
+      const app = path.join(root, "app");
+      fs.mkdirSync(bare, { recursive: true });
+      git(["init", "--bare", "-b", "main"], bare);
+      initGitRepo(seed);
+      git(["remote", "add", "origin", bare], seed);
+      fs.mkdirSync(path.join(seed, "src"), { recursive: true });
+      fs.writeFileSync(path.join(seed, "src/a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(seed, "src/b.ts"), "export const b = 1;\n");
+      git(["add", "."], seed);
+      git(["commit", "-m", "v1"], seed);
+      git(["push", "-u", "origin", "main"], seed);
+
+      initGitRepo(app);
+      const bareUrl = pathToFileURL(bare).href;
+      addMount(app, { name: "ui", repo: bareUrl, from: "src", to: "vendor/ui" });
+
+      // PR1 on graft/fix
+      fs.writeFileSync(path.join(app, "vendor/ui/a.ts"), "export const a = 2;\n");
+      pushMount(app, "ui", { branch: "graft/fix", commitMessage: "pr1", remote: true });
+
+      // Simulate PR1 merged & deleted on remote, and main advances with b.ts = 2
+      git(["fetch", "origin"], seed);
+      git(["push", "origin", ":graft/fix"], seed);
+      fs.writeFileSync(path.join(seed, "src/a.ts"), "export const a = 2;\n");
+      fs.writeFileSync(path.join(seed, "src/b.ts"), "export const b = 2;\n");
+      git(["add", "."], seed);
+      git(["commit", "-m", "v2"], seed);
+      git(["push", "origin", "main"], seed);
+
+      pullMount(app, "ui");
+      fs.writeFileSync(path.join(app, "vendor/ui/a.ts"), "export const a = 3;\n");
+      pushMount(app, "ui", { branch: "graft/fix", commitMessage: "pr2", remote: true });
+
+      // Remote graft/fix MUST have branched off latest origin/main (b.ts = 2), NOT stale cache PR1 (b.ts = 1)!
+      const bContent = git(["show", "refs/heads/graft/fix:src/b.ts"], bare);
+      assert.match(bContent, /b = 2/);
+    } finally {
+      if (prevCache === undefined) delete process.env.GRAFT_CACHE_DIR;
+      else process.env.GRAFT_CACHE_DIR = prevCache;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R16-P0-3, P1-2: watch recovers manifest updates after transient dir-conflict clears and clears stale fileCommits on snapshot sync", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-watch-"));
+    let handle = null;
+    try {
+      const up = path.join(root, "up");
+      const app = path.join(root, "app");
+      initGitRepo(up);
+      initGitRepo(app);
+      fs.mkdirSync(path.join(up, "src"), { recursive: true });
+      fs.writeFileSync(path.join(up, "src/a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(up, "src/b.bin"), Buffer.from([0x00, 0x01]));
+      git(["add", "."], up);
+      git(["commit", "-m", "c1"], up);
+      addMount(app, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui" });
+
+      // Trigger partial binary conflict so fileCommits["a.ts"] = c2 is populated
+      fs.writeFileSync(path.join(app, "vendor/ui/b.bin"), Buffer.from([0x00, 0x99]));
+      fs.writeFileSync(path.join(up, "src/a.ts"), "export const a = 2;\n");
+      fs.writeFileSync(path.join(up, "src/b.bin"), Buffer.from([0x00, 0x02]));
+      git(["add", "."], up);
+      git(["commit", "-m", "c2"], up);
+      pullMount(app, "ui");
+      assert.ok(readManifest(app).mounts.ui.fileCommits?.["a.ts"]);
+      // Resolve binary
+      fs.writeFileSync(path.join(app, "vendor/ui/b.bin"), Buffer.from([0x00, 0x02]));
+
+      // Consumer has non-empty directory vendor/ui/foo/local.ts
+      fs.mkdirSync(path.join(app, "vendor/ui/foo"), { recursive: true });
+      fs.writeFileSync(path.join(app, "vendor/ui/foo/local.ts"), "export const l = 1;\n");
+
+      handle = watchMounts(app, { mountName: "ui", pollIntervalMs: 60, updateManifest: true });
+      // Upstream creates file src/foo -> dir-conflict
+      fs.writeFileSync(path.join(up, "src/foo"), "upstream-file\n");
+      await new Promise((r) => setTimeout(r, 180));
+      // Upstream deletes src/foo and commits a = 3
+      fs.unlinkSync(path.join(up, "src/foo"));
+      fs.writeFileSync(path.join(up, "src/a.ts"), "export const a = 3;\n");
+      git(["add", "-A"], up);
+      git(["commit", "-m", "c3"], up);
+      const c3 = git(["rev-parse", "HEAD"], up);
+      await new Promise((r) => setTimeout(r, 260));
+      handle.close();
+      handle = null;
+
+      const m = readManifest(app).mounts.ui;
+      assert.equal(m.commit, c3);
+      assert.equal(m.fileCommits, undefined, "stale fileCommits must be cleared on full watch snapshot sync");
+    } finally {
+      handle?.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R16-P0-4 & P1-8: detects NUL bytes beyond 4KB as binary and handles inline <?xml?><svg and quoted [ in DOCTYPE cleanly", () => {
+    // P0-4: >4KB file with NUL bytes after byte 5000 must be detected as binary!
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-bin4k-"));
+    try {
+      const up = path.join(root, "up");
+      const app = path.join(root, "app");
+      initGitRepo(up);
+      initGitRepo(app);
+      fs.mkdirSync(path.join(up, "src"), { recursive: true });
+      const payload = Buffer.concat([Buffer.from("A".repeat(5000) + "\n"), Buffer.from([0x00, 0x00, 0x01, 0x02])]);
+      fs.writeFileSync(path.join(up, "src/data.ts"), payload);
+      git(["add", "."], up);
+      git(["commit", "-m", "v1"], up);
+
+      addMount(app, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui" });
+      assert.deepEqual(fs.readFileSync(path.join(app, "vendor/ui/data.ts")), payload, "must NOT stamp provenance into >4KB NUL file");
+
+      // Both sides edit -> clean binary conflict (never crashes git merge-file!)
+      fs.writeFileSync(path.join(app, "vendor/ui/data.ts"), Buffer.concat([Buffer.from("B".repeat(5000) + "\n"), Buffer.from([0x00, 0x09])]));
+      fs.writeFileSync(path.join(up, "src/data.ts"), Buffer.concat([Buffer.from("C".repeat(5000) + "\n"), Buffer.from([0x00, 0x08])]));
+      git(["add", "."], up);
+      git(["commit", "-m", "v2"], up);
+      const pr = pullMount(app, "ui")[0];
+      assert.deepEqual(pr.conflicts, ["data.ts"]);
+
+      // P1-8a: <?xml...?><svg\n...> must NOT inject comment inside <svg ...> tag
+      const inlineSvg = '<?xml version="1.0" encoding="UTF-8"?><svg\n  xmlns="http://www.w3.org/2000/svg"\n  viewBox="0 0 24 24">\n</svg>\n';
+      const stampedInline = stampProvenanceHeader(inlineSvg, "icon.svg", { repo: "acme/i", sourceRelPath: "icon.svg", commit: "1234567890" });
+      assert.equal(stampedInline, inlineSvg);
+
+      // P1-8b: <!DOCTYPE doc [ <!ENTITY lb "["> ]> must stamp AFTER ]> and BEFORE <doc>
+      const dtdXml = '<?xml version="1.0"?>\n<!DOCTYPE doc [\n  <!ENTITY lb "[">\n]>\n<doc>hello</doc>\n';
+      const stampedDtd = stampProvenanceHeader(dtdXml, "doc.xml", { repo: "acme/i", sourceRelPath: "doc.xml", commit: "1234567890" });
+      assert.ok(stampedDtd.indexOf("<!-- @graft-source") > stampedDtd.indexOf("]>"));
+      assert.ok(stampedDtd.indexOf("<!-- @graft-source") < stampedDtd.indexOf("<doc>"));
+      assert.equal(stripProvenanceHeader(stampedDtd, "doc.xml"), dtdXml);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R16-P1-1, P1-3, P1-4, P1-5, P1-6, P1-7 & P1-9: pushMount fileCommits, 3-way merge case-mismatch, file-at-mount.to broken check, deleted mount.from push, stale case-rename, Dir->File lock preservation, conflicted case-rename base, refs/heads/ ref, ./src from, and top-level unknown flag", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-p1-"));
+    try {
+      // P2 CLI: `graft --bogus` fails with exit 1
+      const badTop = cli(["--bogus"], { cwd: root });
+      assert.equal(badTop.status, 1);
+      assert.match(badTop.stderr, /Unknown option "--bogus"/);
+
+      // P1-1: pushMount while behind creates mount.fileCommits so subsequent 3-way merge uses C3 (no false conflict)
+      const up1 = path.join(root, "up1");
+      const app1 = path.join(root, "app1");
+      initGitRepo(up1);
+      initGitRepo(app1);
+      fs.mkdirSync(path.join(up1, "src"), { recursive: true });
+      fs.writeFileSync(path.join(up1, "src/b.ts"), "export const b = 1;\n");
+      git(["add", "."], up1);
+      git(["commit", "-m", "c1"], up1);
+      addMount(app1, { name: "ui", repo: "acme/up1", local: "../up1", from: "src", to: "vendor/ui", ref: "refs/heads/main" });
+
+      // Upstream advances to c2 editing b.ts
+      fs.writeFileSync(path.join(up1, "src/b.ts"), "export const b = 2;\n");
+      git(["add", "."], up1);
+      git(["commit", "-m", "c2"], up1);
+
+      // Consumer adds 10-line newfile.ts and pushes directly (also validates P1-9a `ref: "refs/heads/main"`)!
+      const tenLines = Array.from({ length: 10 }, (_, i) => `export const l${i + 1} = ${i + 1};`).join("\n") + "\n";
+      fs.writeFileSync(path.join(app1, "vendor/ui/newfile.ts"), tenLines);
+      pushMount(app1, "ui", { commitMessage: "c3" });
+      assert.ok(readManifest(app1).mounts.ui.fileCommits?.["newfile.ts"]);
+
+      // Upstream edits line 1 (c4); consumer edits line 10 -> pullMount MUST merge cleanly with 0 conflicts!
+      fs.writeFileSync(path.join(up1, "src/newfile.ts"), tenLines.replace("l1 = 1", "l1 = 100"));
+      git(["add", "."], up1);
+      git(["commit", "-m", "c4"], up1);
+      const localNew = fs.readFileSync(path.join(app1, "vendor/ui/newfile.ts"), "utf8");
+      fs.writeFileSync(path.join(app1, "vendor/ui/newfile.ts"), localNew.replace("l10 = 10", "l10 = 999"));
+      const pr1 = pullMount(app1, "ui")[0];
+      assert.deepEqual(pr1.conflicts, []);
+      assert.match(fs.readFileSync(path.join(app1, "vendor/ui/newfile.ts"), "utf8"), /l1 = 100/);
+      assert.match(fs.readFileSync(path.join(app1, "vendor/ui/newfile.ts"), "utf8"), /l10 = 999/);
+
+      // P1-7a: Dir->File conflict preserves mount.files entry
+      fs.rmSync(path.join(app1, "vendor/ui/b.ts"));
+      fs.mkdirSync(path.join(app1, "vendor/ui/b.ts"), { recursive: true });
+      fs.writeFileSync(path.join(app1, "vendor/ui/b.ts/local.ts"), "export const x = 1;\n");
+      fs.writeFileSync(path.join(up1, "src/b.ts"), "export const b = 3;\n");
+      git(["add", "."], up1);
+      git(["commit", "-m", "c5"], up1);
+      const prDir = pullMount(app1, "ui")[0];
+      assert.ok(prDir.conflicts.includes("b.ts"));
+      assert.ok(Object.hasOwn(readManifest(app1).mounts.ui.files, "b.ts"), "Dir->File conflict must preserve b.ts lock entry");
+      fs.rmSync(path.join(app1, "vendor/ui/b.ts"), { recursive: true, force: true });
+      pullMount(app1, "ui", { force: true });
+
+      // P1-7b: Conflicted file Foo.ts case-renamed upstream to foo.ts preserves C1 base until resolved!
+      fs.writeFileSync(path.join(up1, "src/Foo.ts"), tenLines);
+      git(["add", "."], up1);
+      git(["commit", "-m", "c6"], up1);
+      pullMount(app1, "ui");
+      fs.writeFileSync(path.join(app1, "vendor/ui/Foo.ts"), "<<<<<<< local\nx\n=======\ny\n>>>>>>> upstream\n");
+      git(["mv", "src/Foo.ts", "src/_foo.ts"], up1);
+      git(["mv", "src/_foo.ts", "src/foo.ts"], up1);
+      fs.writeFileSync(path.join(up1, "src/foo.ts"), tenLines.replace("l10 = 10", "l10 = 555"));
+      git(["add", "-A"], up1);
+      git(["commit", "-m", "c7"], up1);
+      const pConf1 = pullMount(app1, "ui")[0];
+      assert.ok(pConf1.conflicts.includes("foo.ts"));
+      // Resolve markers editing line 1 only -> Pull 2 MUST merge cleanly preserving l10 = 555!
+      fs.writeFileSync(path.join(app1, "vendor/ui/Foo.ts"), tenLines.replace("l1 = 1", "l1 = 777"));
+      const pConf2 = pullMount(app1, "ui")[0];
+      assert.deepEqual(pConf2.conflicts, []);
+      const finalFoo = fs.readFileSync(path.join(app1, "vendor/ui/foo.ts"), "utf8");
+      assert.match(finalFoo, /l1 = 777/);
+      assert.match(finalFoo, /l10 = 555/);
+
+      // P1-3: 3-way merge on APFS with local dir case mismatch normalizes casing so checkMounts is clean
+      fs.mkdirSync(path.join(up1, "src/components"), { recursive: true });
+      fs.writeFileSync(path.join(up1, "src/components/Btn.ts"), tenLines);
+      git(["add", "."], up1);
+      git(["commit", "-m", "c8"], up1);
+      pullMount(app1, "ui");
+      if (process.platform === "darwin" || process.platform === "win32") {
+        fs.renameSync(path.join(app1, "vendor/ui/components"), path.join(app1, "vendor/ui/_comp"));
+        fs.renameSync(path.join(app1, "vendor/ui/_comp"), path.join(app1, "vendor/ui/Components"));
+        const curBtn = fs.readFileSync(path.join(app1, "vendor/ui/Components/Btn.ts"), "utf8");
+        fs.writeFileSync(path.join(app1, "vendor/ui/Components/Btn.ts"), curBtn.replace("l10 = 10", "l10 = 888"));
+        fs.writeFileSync(path.join(up1, "src/components/Btn.ts"), tenLines.replace("l1 = 1", "l1 = 222"));
+        git(["add", "."], up1);
+        git(["commit", "-m", "c9"], up1);
+        const pCaseMerge = pullMount(app1, "ui")[0];
+        assert.deepEqual(pCaseMerge.conflicts, []);
+        assert.ok(fs.readdirSync(path.join(app1, "vendor/ui")).includes("components"));
+      }
+
+      // P1-6: Upstream case-rename Foo -> foo blocks consumer deleting Foo without --force (stale check!)
+      if (process.platform === "darwin" || process.platform === "win32") {
+        fs.writeFileSync(path.join(up1, "src/CaseMe.ts"), "export const cm = 1;\n");
+        git(["add", "."], up1);
+        git(["commit", "-m", "c10"], up1);
+        pullMount(app1, "ui");
+        git(["mv", "src/CaseMe.ts", "src/_cm.ts"], up1);
+        git(["mv", "src/_cm.ts", "src/caseme.ts"], up1);
+        git(["commit", "-m", "c11"], up1);
+        fs.unlinkSync(path.join(app1, "vendor/ui/CaseMe.ts"));
+        assert.throws(() => pushMount(app1, "ui", { commitMessage: "del caseme" }), /newer changes|stale/i);
+        pullMount(app1, "ui", { force: true });
+      }
+
+      // P1-4: checkMounts reports state "broken" (never ENOTDIR) when mount.to is replaced with a regular file
+      fs.rmSync(path.join(app1, "vendor/ui"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(app1, "vendor/ui"), "not a dir\n");
+      const brokenCheck = checkMounts(app1, { mountName: "ui" })[0];
+      assert.equal(brokenCheck.state, "broken");
+
+      // P1-5 & P1-9b: pushing deletion when mount.from was already deleted upstream does NOT crash git add pathspec,
+      // and "./src" in graft.json works with case-rename direct push!
+      const up2 = path.join(root, "up2");
+      const app2 = path.join(root, "app2");
+      initGitRepo(up2);
+      initGitRepo(app2);
+      fs.mkdirSync(path.join(up2, "src"), { recursive: true });
+      fs.writeFileSync(path.join(up2, "src/Old.ts"), "export const o = 1;\n");
+      git(["add", "."], up2);
+      git(["commit", "-m", "v1"], up2);
+      addMount(app2, { name: "m", repo: "acme/up2", local: "../up2", from: "src", to: "vendor/m" });
+      // Hand-edit from to "./src" (valid per manifest schema) and push case-rename Old.ts -> old.ts
+      const rawMan = JSON.parse(fs.readFileSync(path.join(app2, "graft.json"), "utf8"));
+      rawMan.mounts.m.from = "./src";
+      fs.writeFileSync(path.join(app2, "graft.json"), JSON.stringify(rawMan, null, 2));
+      fs.renameSync(path.join(app2, "vendor/m/Old.ts"), path.join(app2, "vendor/m/_o.ts"));
+      fs.renameSync(path.join(app2, "vendor/m/_o.ts"), path.join(app2, "vendor/m/old.ts"));
+      pushMount(app2, "m", { commitMessage: "rename old" });
+      // Delete src/ both upstream and locally -> pushMount must succeed cleanly (no pathspec crash!)
+      git(["rm", "-r", "src"], up2);
+      git(["commit", "-m", "rm src"], up2);
+      fs.unlinkSync(path.join(app2, "vendor/m/old.ts"));
+      pushMount(app2, "m", { commitMessage: "rm local old" });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

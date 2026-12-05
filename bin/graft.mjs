@@ -191,6 +191,7 @@ const COMMAND_MAX_POSITIONAL = {
   rm: 1,
   pull: 1,
   push: 1,
+  upstream: 1,
   watch: 1,
   check: 1,
   status: 1,
@@ -242,7 +243,15 @@ function main() {
     console.log(VERSION);
     process.exit(0);
   }
-  if (!cmd || cmd === "help" || flags.help) {
+  if (!cmd) {
+    const unknownTop = Object.keys(flags).filter((k) => k !== "help" && k !== "version" && k !== "json");
+    if (unknownTop.length > 0) {
+      throw new Error(`Unknown option "--${unknownTop[0]}". Run \`graft --help\` to see valid options.`);
+    }
+    printHelp();
+    process.exit(0);
+  }
+  if (cmd === "help" || flags.help) {
     printHelp();
     process.exit(0);
   }

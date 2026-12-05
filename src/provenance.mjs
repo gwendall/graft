@@ -49,10 +49,7 @@ export function commentStyleForFile(relPath) {
  * so graft never silently corrupts non-UTF-8 bytes into U+FFFD replacement characters.
  */
 export function isBinaryBuffer(buf) {
-  const sampleLen = Math.min(buf.length, 4096);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
-  }
+  if (buf.includes(0)) return true;
   try {
     UTF8_DECODER.decode(buf);
     return false;
@@ -112,22 +109,48 @@ function splitProtectedPrologue(lines, style, relPath) {
       while (end < lines.length && !lines[end].includes("?>")) {
         end += 1;
       }
-      i = end < lines.length ? end + 1 : lines.length;
+      if (end < lines.length) {
+        const closeIdx = lines[end].indexOf("?>");
+        const trailing = lines[end].slice(closeIdx + 2).trim();
+        if (trailing.length > 0) {
+          return { prologue: lines.slice(0, i), restIndex: i, skipStamp: true };
+        }
+        i = end + 1;
+      } else {
+        i = lines.length;
+      }
       continue;
     }
     if (style === "html" && /^<!doctype\b/i.test(trimmed)) {
       let end = i;
       let bracketDepth = 0;
+      let quote = null;
       let closed = false;
+      let closeCol = -1;
       while (end < lines.length && !closed) {
         const line = lines[end];
         for (let k = 0; k < line.length; k++) {
           const ch = line[k];
+          if (quote) {
+            if (ch === quote) quote = null;
+            continue;
+          }
+          if (ch === '"' || ch === "'") {
+            quote = ch;
+            continue;
+          }
           if (ch === "[") bracketDepth += 1;
           else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
           else if (ch === ">" && bracketDepth === 0) {
             closed = true;
+            closeCol = k;
             break;
+          }
+        }
+        if (closed) {
+          const trailing = line.slice(closeCol + 1).trim();
+          if (trailing.length > 0) {
+            return { prologue: lines.slice(0, i), restIndex: i, skipStamp: true };
           }
         }
         end += 1;
@@ -235,7 +258,8 @@ export function stampProvenanceHeader(text, relPath, meta) {
 
   const eol = detectEol(body);
   const lines = body.split(/\r?\n/);
-  const { prologue, restIndex } = splitProtectedPrologue(lines, style, relPath);
+  const { prologue, restIndex, skipStamp } = splitProtectedPrologue(lines, style, relPath);
+  if (skipStamp) return clean;
 
   const ext = path.extname(relPath).toLowerCase();
   const shortSha = (meta.commit || "local").slice(0, 10);

@@ -298,13 +298,14 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
   }
 
   const pidPath = path.join(lockPath, "pid");
+  const ownerToken = `${process.pid}:${Date.now()}:${Math.random().toString(16).slice(2, 10)}`;
   const deadline = Date.now() + timeoutMs;
 
   let acquired = false;
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(lockPath);
-      fs.writeFileSync(pidPath, `${process.pid}\n`, "utf8");
+      fs.writeFileSync(pidPath, `${ownerToken}\n`, "utf8");
       acquired = true;
       break;
     } catch (err) {
@@ -314,14 +315,56 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
         const ageMs = Date.now() - stat.mtimeMs;
         let deadOwner = false;
         if (ageMs > 100 && fs.existsSync(pidPath)) {
-          const rawPid = Number(fs.readFileSync(pidPath, "utf8").trim());
+          const rawOwner = fs.readFileSync(pidPath, "utf8").trim();
+          const rawPid = Number(rawOwner.split(":")[0]);
           if (Number.isInteger(rawPid) && !isPidAlive(rawPid)) {
             deadOwner = true;
           }
         }
         if (deadOwner || ageMs > staleMs) {
-          fs.rmSync(lockPath, { recursive: true, force: true });
-          continue;
+          // Serialize stale/dead-lock reclamation via an atomic reclaim guard so a slow waiter
+          // that read the old dead PID can NEVER rename/delete a freshly acquired live lock!
+          const reclaimLock = `${lockPath}.reclaim`;
+          let gotReclaim = false;
+          try {
+            fs.mkdirSync(reclaimLock);
+            gotReclaim = true;
+          } catch (reclaimErr) {
+            // Reclaim stale reclaimLock only if abandoned for >5s
+            try {
+              const rStat = fs.statSync(reclaimLock);
+              if (Date.now() - rStat.mtimeMs > 5000) {
+                fs.rmSync(reclaimLock, { recursive: true, force: true });
+              }
+            } catch {}
+          }
+          if (gotReclaim) {
+            try {
+              // Re-verify lockPath is STILL dead/stale while holding the reclaim lock!
+              const curStat = fs.statSync(lockPath);
+              const curAge = Date.now() - curStat.mtimeMs;
+              let stillDead = false;
+              if (curAge > 100 && fs.existsSync(pidPath)) {
+                const curOwner = fs.readFileSync(pidPath, "utf8").trim();
+                const curPid = Number(curOwner.split(":")[0]);
+                if (Number.isInteger(curPid) && !isPidAlive(curPid)) {
+                  stillDead = true;
+                }
+              }
+              if (stillDead || curAge > staleMs) {
+                const stalePath = `${lockPath}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+                fs.renameSync(lockPath, stalePath);
+                fs.rmSync(stalePath, { recursive: true, force: true });
+              }
+            } catch {
+              // Lock already released or vanished
+            } finally {
+              try {
+                fs.rmSync(reclaimLock, { recursive: true, force: true });
+              } catch {}
+            }
+            continue;
+          }
         }
       } catch {
         continue;
@@ -340,7 +383,16 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
   } finally {
     activeProcessLocks.delete(absLockPath);
     try {
-      fs.rmSync(lockPath, { recursive: true, force: true });
+      // Only remove lockPath if our exact ownerToken still owns it
+      if (fs.existsSync(pidPath) && fs.readFileSync(pidPath, "utf8").trim() === ownerToken) {
+        const releasePath = `${lockPath}.rel-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+        try {
+          fs.renameSync(lockPath, releasePath);
+          fs.rmSync(releasePath, { recursive: true, force: true });
+        } catch {
+          fs.rmSync(lockPath, { recursive: true, force: true });
+        }
+      }
     } catch {
       // ignore unlock cleanup failures
     }
