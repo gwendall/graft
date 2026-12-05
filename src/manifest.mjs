@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { writeFileAtomic } from "./files.mjs";
+import { isReservedControlPath, writeFileAtomic } from "./files.mjs";
 
 export const MANIFEST_FILENAME = "graft.json";
 
@@ -110,7 +110,8 @@ export function readManifest(cwd) {
       path.isAbsolute(m.to) ||
       /^[a-zA-Z]:[\\/]/.test(m.to) ||
       m.to.split(/[\\/]/).includes("..") ||
-      hasGitSegment(m.to)
+      hasGitSegment(m.to) ||
+      isReservedControlPath(m.to)
     ) {
       throw new Error(`Unsafe "to" path "${String(m.to)}" in mount "${mName}" of ${fp}.`);
     }
@@ -170,7 +171,41 @@ export function readManifest(cwd) {
         safeFiles[rel] = hash;
       }
     }
-    safeMounts[mName] = { ...m, files: safeFiles };
+    const safeFileCommits = Object.create(null);
+    let hasFileCommits = false;
+    if (m.fileCommits !== undefined) {
+      if (!m.fileCommits || typeof m.fileCommits !== "object" || Array.isArray(m.fileCommits)) {
+        throw new Error(`Invalid "fileCommits" in mount "${mName}" of ${fp}: expected an object mapping relative paths to commits.`);
+      }
+      for (const [rel, cSha] of Object.entries(m.fileCommits)) {
+        if (
+          typeof rel !== "string" ||
+          rel.trim().length === 0 ||
+          rel.includes("\0") ||
+          path.isAbsolute(rel) ||
+          /^[a-zA-Z]:[\\/]/.test(rel) ||
+          rel.split(/[\\/]/).includes("..") ||
+          hasGitSegment(rel)
+        ) {
+          throw new Error(
+            `Unsafe fileCommits entry "${rel}" in mount "${mName}" of ${fp}: paths must stay relative inside the mount directory and cannot access ".git".`,
+          );
+        }
+        if (typeof cSha !== "string" || (cSha !== "local" && !/^[0-9a-f]{7,40}$/i.test(cSha))) {
+          throw new Error(`Unsafe fileCommits commit "${String(cSha)}" for "${rel}" in mount "${mName}" of ${fp}.`);
+        }
+        safeFileCommits[rel] = cSha;
+        hasFileCommits = true;
+      }
+    }
+    safeMounts[mName] = {
+      ...m,
+      files: safeFiles,
+      ...(hasFileCommits ? { fileCommits: safeFileCommits } : {}),
+    };
+    if (!hasFileCommits) {
+      delete safeMounts[mName].fileCommits;
+    }
   }
   return {
     version: parsed.version ?? 1,
@@ -188,6 +223,16 @@ export function writeManifest(cwd, manifest) {
         sortedFiles[f] = m.files[f];
       }
     }
+    const sortedFileCommits = Object.create(null);
+    let hasSortedFileCommits = false;
+    if (m.fileCommits) {
+      for (const f of Object.keys(m.fileCommits).sort()) {
+        if (Object.hasOwn(sortedFiles, f)) {
+          sortedFileCommits[f] = m.fileCommits[f];
+          hasSortedFileCommits = true;
+        }
+      }
+    }
     sortedMounts[name] = {
       repo: m.repo,
       ...(m.local ? { local: m.local } : {}),
@@ -198,6 +243,7 @@ export function writeManifest(cwd, manifest) {
       ...(m.exclude ? { exclude: m.exclude } : {}),
       header: m.header !== false,
       ...(m.commit ? { commit: m.commit } : {}),
+      ...(hasSortedFileCommits ? { fileCommits: sortedFileCommits } : {}),
       files: sortedFiles,
     };
   }

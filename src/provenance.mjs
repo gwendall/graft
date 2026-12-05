@@ -26,7 +26,11 @@ const HASH_COMMENT_EXTS = new Set([
 ]);
 
 const HTML_COMMENT_EXTS = new Set([
-  ".md", ".mdx", ".html", ".htm", ".xml", ".svg", ".vue", ".svelte",
+  ".md", ".html", ".htm", ".xml", ".svg", ".vue", ".svelte",
+]);
+
+const JSX_COMMENT_EXTS = new Set([
+  ".mdx",
 ]);
 
 export function commentStyleForFile(relPath) {
@@ -36,6 +40,7 @@ export function commentStyleForFile(relPath) {
   if (BLOCK_COMMENT_EXTS.has(ext)) return "block";
   if (HASH_COMMENT_EXTS.has(ext)) return "hash";
   if (HTML_COMMENT_EXTS.has(ext)) return "html";
+  if (JSX_COMMENT_EXTS.has(ext)) return "jsx";
   return null;
 }
 
@@ -102,8 +107,32 @@ function splitProtectedPrologue(lines, style, relPath) {
   // 4. XML / HTML / CSS / JS-TS prologues
   while (i < lines.length) {
     const trimmed = lines[i].trimStart();
-    if (style === "html" && (/^<\?xml\b/i.test(trimmed) || /^<!doctype\b/i.test(trimmed))) {
-      i += 1;
+    if (style === "html" && /^<\?xml\b/i.test(trimmed)) {
+      let end = i;
+      while (end < lines.length && !lines[end].includes("?>")) {
+        end += 1;
+      }
+      i = end < lines.length ? end + 1 : lines.length;
+      continue;
+    }
+    if (style === "html" && /^<!doctype\b/i.test(trimmed)) {
+      let end = i;
+      let bracketDepth = 0;
+      let closed = false;
+      while (end < lines.length && !closed) {
+        const line = lines[end];
+        for (let k = 0; k < line.length; k++) {
+          const ch = line[k];
+          if (ch === "[") bracketDepth += 1;
+          else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+          else if (ch === ">" && bracketDepth === 0) {
+            closed = true;
+            break;
+          }
+        }
+        end += 1;
+      }
+      i = end;
       continue;
     }
     if (style === "block" && /^@charset\b/i.test(trimmed)) {
@@ -151,6 +180,7 @@ function isMarkerLine(line, style) {
   if (style === "block") return line.startsWith(`/* ${MARKER_PREFIX}`);
   if (style === "hash") return line.startsWith(`# ${MARKER_PREFIX}`);
   if (style === "html") return line.startsWith(`<!-- ${MARKER_PREFIX}`);
+  if (style === "jsx") return line.startsWith(`{/* ${MARKER_PREFIX}`);
   return false;
 }
 
@@ -207,8 +237,18 @@ export function stampProvenanceHeader(text, relPath, meta) {
   const lines = body.split(/\r?\n/);
   const { prologue, restIndex } = splitProtectedPrologue(lines, style, relPath);
 
+  const ext = path.extname(relPath).toLowerCase();
   const shortSha = (meta.commit || "local").slice(0, 10);
   const sourceRef = `${meta.repo}:${meta.sourceRelPath}@${shortSha}`;
+
+  // Skip stamping if sourceRef would break comment syntax (e.g. XML 1.0 §2.5 forbids `--` inside `<!-- -->`, `*/` in block/JSX comments)
+  if (/[\r\n]/.test(sourceRef)) return clean;
+  if (style === "html" && (sourceRef.includes("-->") || ((ext === ".xml" || ext === ".svg") && sourceRef.includes("--")))) {
+    return clean;
+  }
+  if ((style === "block" || style === "jsx") && sourceRef.includes("*/")) {
+    return clean;
+  }
 
   let headerLines;
   if (style === "line") {
@@ -219,6 +259,8 @@ export function stampProvenanceHeader(text, relPath, meta) {
     headerLines = [`/* ${MARKER_PREFIX}${sourceRef} */`, `/* ${HINT_PREFIX} */`];
   } else if (style === "hash") {
     headerLines = [`# ${MARKER_PREFIX}${sourceRef}`, `# ${HINT_PREFIX}`];
+  } else if (style === "jsx") {
+    headerLines = [`{/* ${MARKER_PREFIX}${sourceRef} */}`, `{/* ${HINT_PREFIX} */}`];
   } else {
     headerLines = [`<!-- ${MARKER_PREFIX}${sourceRef} -->`, `<!-- ${HINT_PREFIX} -->`];
   }

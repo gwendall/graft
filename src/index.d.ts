@@ -8,6 +8,7 @@ export interface GraftMountConfig {
   exclude?: string[];
   header: boolean;
   commit?: string;
+  fileCommits?: Record<string, string>;
   files: Record<string, string>;
 }
 

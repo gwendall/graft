@@ -5,11 +5,14 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { normalizeRepoKey, resolveLocalLink } from "./links.mjs";
 
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
 export function runGit(args, cwd, { allowFailure = false, env = undefined } = {}) {
   try {
     return execFileSync("git", args, {
       cwd,
       encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
       stdio: ["ignore", "pipe", "pipe"],
       env: env ? { ...process.env, ...env } : process.env,
     }).trim();
@@ -24,6 +27,7 @@ export function runGitBuffer(args, cwd) {
   try {
     return execFileSync("git", args, {
       cwd,
+      maxBuffer: GIT_MAX_BUFFER,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch {
@@ -130,7 +134,7 @@ export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
 export function fetchRemoteBranchIfExists(repoDir, branch) {
   if (!branch || !hasRemote(repoDir, "origin")) return null;
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
-  const ok = runGit(["fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], repoDir, {
+  const ok = runGit(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repoDir, {
     allowFailure: true,
     env: gitEnv,
   });
@@ -276,10 +280,23 @@ function isPidAlive(pid) {
  * the shared Git cache (`~/.cache/graft/repos/<key>`).
  * Automatically reclaims dead-PID locks immediately instead of hanging until timeout.
  */
+const activeProcessLocks = new Map();
+
 export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_000 } = {}) {
   const locksDir = path.join(getCacheRoot(), "locks");
   fs.mkdirSync(locksDir, { recursive: true });
   const lockPath = path.join(locksDir, `${lockName}.lock`);
+  const absLockPath = path.resolve(lockPath);
+  const existingDepth = activeProcessLocks.get(absLockPath) ?? 0;
+  if (existingDepth > 0) {
+    activeProcessLocks.set(absLockPath, existingDepth + 1);
+    try {
+      return fn();
+    } finally {
+      activeProcessLocks.set(absLockPath, existingDepth);
+    }
+  }
+
   const pidPath = path.join(lockPath, "pid");
   const deadline = Date.now() + timeoutMs;
 
@@ -317,15 +334,51 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
     throw new Error(`Timed out waiting for graft cache lock (${lockPath}).`);
   }
 
+  activeProcessLocks.set(absLockPath, 1);
   try {
     return fn();
   } finally {
+    activeProcessLocks.delete(absLockPath);
     try {
       fs.rmSync(lockPath, { recursive: true, force: true });
     } catch {
       // ignore unlock cleanup failures
     }
   }
+}
+
+/**
+ * Acquires a deterministic, sorted set of cache locks (deadlock-free) around `fn`.
+ */
+export function withCacheLocks(lockNames, fn) {
+  const unique = [...new Set((lockNames ?? []).filter(Boolean))].sort();
+  if (unique.length === 0) return fn();
+  const runAt = (idx) => {
+    if (idx >= unique.length) return fn();
+    return withCacheLock(unique[idx], () => runAt(idx + 1));
+  };
+  return runAt(0);
+}
+
+/**
+ * Computes the shared cache lock key for a mount if it resolves to the remote cache (or null for local checkouts).
+ */
+export function getSourceCacheLockKey(cwd, mount, { mountName = "", localOverride = null } = {}) {
+  const localHit = resolveLocalLink(cwd, mountName, mount, { localOverride });
+  if (localHit) return null;
+  const repoSpec = mount?.repo;
+  if (!repoSpec || typeof repoSpec !== "string") return null;
+  if (
+    repoSpec.startsWith("/") ||
+    repoSpec.startsWith("./") ||
+    repoSpec.startsWith("../") ||
+    /^[a-zA-Z]:[\\/]/.test(repoSpec)
+  ) {
+    return null;
+  }
+  const ref = mount.ref || "main";
+  const key = createHash("sha1").update(`${normalizeRepoKey(repoSpec)}#${ref}`).digest("hex").slice(0, 12);
+  return `repo-${key}`;
 }
 
 /**
@@ -632,11 +685,11 @@ export function threeWayMerge(baseText, oursText, theirsText, labels = {}) {
           basePath,
           theirsPath,
         ],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] },
       );
       return { content: merged, conflict: false };
     } catch (err) {
-      if (typeof err?.status === "number" && err.status > 0 && err.stdout !== undefined) {
+      if (typeof err?.status === "number" && err.status >= 1 && err.status <= 127 && err.stdout !== undefined) {
         return { content: String(err.stdout), conflict: true };
       }
       throw err;

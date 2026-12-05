@@ -210,8 +210,16 @@ export function setRepoLocalLink(cwd, mountName, localPath) {
 
 export function removeRepoLocalLink(cwd, mountName) {
   const data = readRepoLocalLinks(cwd);
+  let changed = false;
   if (Object.hasOwn(data.mounts, mountName)) {
     delete data.mounts[mountName];
+    changed = true;
+  }
+  if (data.pushedBranches && Object.hasOwn(data.pushedBranches, mountName)) {
+    delete data.pushedBranches[mountName];
+    changed = true;
+  }
+  if (changed) {
     writeRepoLocalLinks(cwd, data);
     return true;
   }

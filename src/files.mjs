@@ -21,9 +21,20 @@ function hasGitPathSegment(p) {
     .some((seg) => seg.toLowerCase() === ".git");
 }
 
+const RESERVED_CONTROL_FILES = new Set(["graft.json", ".graft.local.json"]);
+
+export function isReservedControlPath(relPath) {
+  const firstSeg = relPath
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .split("/")
+    .find((s) => s.length > 0 && s !== ".");
+  return Boolean(firstSeg && RESERVED_CONTROL_FILES.has(firstSeg.toLowerCase()));
+}
+
 /**
  * Validates that `subPath` resolves strictly inside `rootDir` (blocks `../` traversal, NUL bytes,
- * Windows drive letters, and any `.git` path segment to prevent `.git/hooks` / `.git/config` attacks).
+ * Windows drive letters, any `.git` path segment, and reserved graft control files for `mount.to`).
  * Set `allowRoot: true` only for `mount.from` when sharing an entire upstream repository (`.`).
  */
 export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot = false } = {}) {
@@ -50,6 +61,9 @@ export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot 
   }
   if (hasGitPathSegment(rel)) {
     throw new Error(`Unsafe ${label} "${subPath}": accessing ".git" paths is not allowed.`);
+  }
+  if (label === "mount.to" && isReservedControlPath(rel)) {
+    throw new Error(`Unsafe ${label} "${subPath}": cannot overwrite graft control file.`);
   }
   return resolved;
 }
@@ -226,4 +240,80 @@ export function exactPathExists(rootDir, rel) {
     cur = path.join(cur, seg);
   }
   return true;
+}
+
+/**
+ * Finds an existing on-disk relative path in `rootDir` that matches `rel` case-insensitively
+ * with different casing (e.g. `Foo.ts` when `rel` is `foo.ts`).
+ */
+export function findCaseInsensitiveMatch(rootDir, rel) {
+  const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
+  let cur = path.resolve(rootDir);
+  const actualSegs = [];
+  for (const seg of segments) {
+    let entries;
+    try {
+      entries = fs.readdirSync(cur);
+    } catch {
+      return null;
+    }
+    if (entries.includes(seg)) {
+      actualSegs.push(seg);
+      cur = path.join(cur, seg);
+      continue;
+    }
+    const lower = seg.toLowerCase();
+    const match = entries.find((e) => e.toLowerCase() === lower);
+    if (!match) return null;
+    actualSegs.push(match);
+    cur = path.join(cur, match);
+  }
+  const actualRel = actualSegs.join("/");
+  return actualRel === rel ? null : actualRel;
+}
+
+/**
+ * Checks whether a directory-case-changing rename (`oldRel` -> `newRel`) on a case-insensitive FS
+ * will be blocked because an old-cased parent directory still contains entries outside `vacatingSet`.
+ * Returns the blocking relative path (string) or `null` if the directory can be cleanly renamed.
+ */
+export function findDirCaseBlocker(rootDir, oldRel, newRel, vacatingSet) {
+  const oldSegs = oldRel.replace(/\\/g, "/").split("/").filter(Boolean);
+  const newSegs = newRel.replace(/\\/g, "/").split("/").filter(Boolean);
+  const dirLen = Math.min(oldSegs.length, newSegs.length) - 1;
+  if (dirLen <= 0) return null;
+
+  for (let i = 0; i < dirLen; i++) {
+    if (oldSegs[i] === newSegs[i]) continue;
+    if (oldSegs[i].toLowerCase() !== newSegs[i].toLowerCase()) break;
+    const oldDirRel = oldSegs.slice(0, i + 1).join("/");
+    const newDirRel = newSegs.slice(0, i + 1).join("/");
+    if (!exactPathExists(rootDir, oldDirRel) || exactPathExists(rootDir, newDirRel)) continue;
+    // Detect case-insensitive collision on this exact directory with zero writes:
+    if (!fs.existsSync(path.join(rootDir, newDirRel))) continue;
+
+    // Walk all entries under oldDirRel (including hidden/untracked/excluded files & symlinks)
+    const walkCheck = (dirAbs, prefixRel) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+      for (const e of entries) {
+        const rel = `${prefixRel}/${e.name}`;
+        if (e.isSymbolicLink()) return rel;
+        if (e.isDirectory()) {
+          const hit = walkCheck(path.join(dirAbs, e.name), rel);
+          if (hit) return hit;
+        } else if (!vacatingSet.has(rel)) {
+          return rel;
+        }
+      }
+      return null;
+    };
+    const blocker = walkCheck(path.join(rootDir, oldDirRel), oldDirRel);
+    if (blocker) return blocker;
+  }
+  return null;
 }

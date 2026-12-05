@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import fs from "node:fs";
 import path from "node:path";
 import {
   addMount,
@@ -98,7 +99,7 @@ const COMMAND_ALLOWED_FLAGS = {
 
 function parseFlags(argv) {
   const positional = [];
-  const flags = {};
+  const flags = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "-v") {
@@ -108,6 +109,9 @@ function parseFlags(argv) {
     if (arg === "-h") {
       flags.help = true;
       continue;
+    }
+    if (arg.startsWith("-") && !arg.startsWith("--") && arg.length > 1) {
+      throw new Error(`Unknown short option "${arg}". Run \`graft --help\` to see valid options.`);
     }
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
@@ -181,13 +185,33 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
-function validateCommandFlags(cmd, flags) {
+const COMMAND_MAX_POSITIONAL = {
+  add: 1,
+  remove: 1,
+  rm: 1,
+  pull: 1,
+  push: 1,
+  watch: 1,
+  check: 1,
+  status: 1,
+  link: 2,
+  unlink: 1,
+  links: 0,
+  doctor: 0,
+};
+
+function validateCommandFlags(cmd, flags, extraPositional = []) {
   const allowed = COMMAND_ALLOWED_FLAGS[cmd];
-  if (!allowed) return;
-  for (const key of Object.keys(flags)) {
-    if (!allowed.has(key)) {
-      throw new Error(`Unknown option "--${key}" for \`graft ${cmd}\`. Run \`graft --help\` to see valid options.`);
+  if (allowed) {
+    for (const key of Object.keys(flags)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unknown option "--${key}" for \`graft ${cmd}\`. Run \`graft --help\` to see valid options.`);
+      }
     }
+  }
+  if (Object.hasOwn(COMMAND_MAX_POSITIONAL, cmd) && extraPositional.length > COMMAND_MAX_POSITIONAL[cmd]) {
+    const unexpected = extraPositional.slice(COMMAND_MAX_POSITIONAL[cmd]).join(", ");
+    throw new Error(`Unexpected extra argument(s) for \`graft ${cmd}\`: ${unexpected}. Run \`graft --help\` for usage.`);
   }
 }
 
@@ -197,7 +221,15 @@ function toArray(val) {
 }
 
 function resolveCommandRoot(flags, { preferGitRoot = false } = {}) {
-  const startDir = flags.cwd ? path.resolve(String(flags.cwd)) : process.cwd();
+  let startDir;
+  if (flags.cwd) {
+    startDir = path.resolve(String(flags.cwd));
+    if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
+      throw new Error(`--cwd path does not exist or is not a directory: ${startDir}`);
+    }
+  } else {
+    startDir = process.cwd();
+  }
   const { root, hasManifest } = findProjectRoot(startDir, { preferGitRoot });
   return { cwd: root, hasManifest };
 }
@@ -215,7 +247,7 @@ function main() {
     process.exit(0);
   }
 
-  validateCommandFlags(cmd, flags);
+  validateCommandFlags(cmd, flags, positional.slice(1));
   const invokeCwd = flags.cwd ? path.resolve(String(flags.cwd)) : process.cwd();
   const localOverride = typeof flags.local === "string" ? path.resolve(invokeCwd, flags.local) : null;
 

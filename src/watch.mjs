@@ -3,6 +3,9 @@ import path from "node:path";
 import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
+  exactPathExists,
+  findCaseInsensitiveMatch,
+  findDirCaseBlocker,
   matchesPatterns,
   removeEmptyParents,
   walkFilteredFiles,
@@ -11,56 +14,6 @@ import {
 import { getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
 import { readManifest, writeManifest } from "./manifest.mjs";
 import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.mjs";
-
-/**
- * Verifies exact-case existence of every path segment under `rootDir` (never fooled by
- * case-insensitive `fs.existsSync` on macOS APFS / Windows NTFS).
- */
-function exactPathExists(rootDir, rel) {
-  const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
-  let cur = path.resolve(rootDir);
-  for (const seg of segments) {
-    let entries;
-    try {
-      entries = fs.readdirSync(cur);
-    } catch {
-      return false;
-    }
-    if (!entries.includes(seg)) return false;
-    cur = path.join(cur, seg);
-  }
-  return true;
-}
-
-/**
- * Finds an existing on-disk relative path in `rootDir` that matches `rel` case-insensitively
- * with different casing (e.g. `Foo.ts` when `rel` is `foo.ts`).
- */
-function findCaseInsensitiveMatch(rootDir, rel) {
-  const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
-  let cur = path.resolve(rootDir);
-  const actualSegs = [];
-  for (const seg of segments) {
-    let entries;
-    try {
-      entries = fs.readdirSync(cur);
-    } catch {
-      return null;
-    }
-    if (entries.includes(seg)) {
-      actualSegs.push(seg);
-      cur = path.join(cur, seg);
-      continue;
-    }
-    const lower = seg.toLowerCase();
-    const match = entries.find((e) => e.toLowerCase() === lower);
-    if (!match) return null;
-    actualSegs.push(match);
-    cur = path.join(cur, match);
-  }
-  const actualRel = actualSegs.join("/");
-  return actualRel === rel ? null : actualRel;
-}
 
 function findBlockingFileAncestor(dstRoot, dstPath) {
   const rootResolved = path.resolve(dstRoot);
@@ -161,10 +114,11 @@ export function watchMounts(
         }
         if (headCommit) resolvedCommit = headCommit;
       } else if (lastSkippedKey.size > 0) {
+        warnedDirtyManifest = true;
         return;
       }
 
-      if (upstreamIsGit || !rel) {
+      if (upstreamIsGit || !rel || warnedDirtyManifest) {
         // Verify full mount snapshot matches upstream before writing graft.json (works for BOTH Git and non-Git upstreams!)
         const upFiles = walkFilteredFiles(srcRoot, mount);
         snapshotFiles = Object.create(null);
@@ -238,6 +192,15 @@ export function watchMounts(
     };
 
     const performCaseRename = (oldRel, newRel) => {
+      // Never rename an untracked consumer-only file unless --force is enabled!
+      if (!force && !knownHashes.has(oldRel)) {
+        const skipKey = `untracked-case-collision:${oldRel}->${newRel}`;
+        if (lastSkippedKey.get(newRel) !== skipKey) {
+          lastSkippedKey.set(newRel, skipKey);
+          onEvent({ type: "skipped-dirty", mount: name, file: newRel });
+        }
+        return false;
+      }
       const oldDst = assertSafeSubpath(dstRoot, oldRel, "destination file");
       const newDst = assertSafeSubpath(dstRoot, newRel, "destination file");
       assertNoSymlinkSegments(cwd, oldDst, "destination file");
@@ -245,6 +208,15 @@ export function watchMounts(
       // On case-sensitive FS, never overwrite a pre-existing distinct file/dir at `newRel`!
       if (exactPathExists(dstRoot, newRel)) {
         const skipKey = `case-collision:${oldRel}->${newRel}`;
+        if (lastSkippedKey.get(newRel) !== skipKey) {
+          lastSkippedKey.set(newRel, skipKey);
+          onEvent({ type: "skipped-dirty", mount: name, file: newRel });
+        }
+        return false;
+      }
+      // Check if an old-cased parent dir still contains other entries on a case-insensitive FS before moving anything
+      if (findDirCaseBlocker(dstRoot, oldRel, newRel, new Set([oldRel]))) {
+        const skipKey = `case-dir-blocked:${oldRel}->${newRel}`;
         if (lastSkippedKey.get(newRel) !== skipKey) {
           lastSkippedKey.set(newRel, skipKey);
           onEvent({ type: "skipped-dirty", mount: name, file: newRel });
@@ -571,79 +543,130 @@ export function watchMounts(
         const dstExistingFiles = fs.existsSync(dstRoot) ? walkFilteredFiles(dstRoot, mount) : [];
         const candidateOldFiles = new Set([...lastSeenFiles, ...dstExistingFiles]);
         const batchCaseOldSet = new Set();
-        const stagedBatchRenames = [];
+        const blockedCaseNewSet = new Set();
+
+        // Pre-compute every file that will vacate old-cased dirs (case renames + clean upstream deletions)
+        const preCandidates = [];
         for (const oldRel of candidateOldFiles) {
           if (currentSet.has(oldRel)) continue;
           const newRel = currentLowerMap.get(oldRel.toLowerCase());
           if (!newRel || newRel === oldRel || exactPathExists(dstRoot, newRel)) continue;
-          // If a previous attempt was already blocked by an untracked sibling file, avoid infinite rename spam!
-          const blockedKey = `case-dir-blocked:${oldRel}->${newRel}`;
-          if (lastSkippedKey.get(newRel) === blockedKey) {
-            batchCaseOldSet.add(oldRel);
-            continue;
-          }
+          // Never rename an untracked consumer-only file unless --force is enabled!
+          if (!force && !knownHashes.has(oldRel)) continue;
           const oldDst = assertSafeSubpath(dstRoot, oldRel, "destination file");
           const newDst = assertSafeSubpath(dstRoot, newRel, "destination file");
           assertNoSymlinkSegments(cwd, oldDst, "destination file");
           assertNoSymlinkSegments(cwd, newDst, "destination file");
-          if (exactPathExists(dstRoot, oldRel)) {
-            let oldStat = null;
-            try {
-              oldStat = fs.lstatSync(oldDst);
-            } catch {}
-            if (oldStat && !oldStat.isSymbolicLink() && oldStat.isFile()) {
-              const tmpDst = path.join(
-                dstRoot,
-                `.graft-case-${process.pid}-${Date.now()}-${stagedBatchRenames.length}-${Math.random().toString(16).slice(2, 8)}`,
-              );
-              fs.renameSync(oldDst, tmpDst);
-              batchCaseOldSet.add(oldRel);
-              stagedBatchRenames.push({ oldRel, newRel, oldDst, newDst, tmpDst });
-            }
+          if (!exactPathExists(dstRoot, oldRel)) continue;
+          let oldStat = null;
+          try {
+            oldStat = fs.lstatSync(oldDst);
+          } catch {}
+          if (oldStat && !oldStat.isSymbolicLink() && oldStat.isFile()) {
+            preCandidates.push({ oldRel, newRel, oldDst, newDst });
           }
         }
 
-        // Process remaining true deletions BEFORE restoring batch case renames so deleted siblings empty old dirs too!
+        const vacatingSet = new Set(preCandidates.map((c) => c.oldRel));
         for (const oldRel of lastSeenFiles) {
-          if (!currentSet.has(oldRel) && !batchCaseOldSet.has(oldRel)) {
-            try {
-              syncOne(oldRel);
-            } catch (err) {
-              reportErrorOnce(oldRel, err);
+          if (currentSet.has(oldRel) || vacatingSet.has(oldRel)) continue;
+          if (!exactPathExists(dstRoot, oldRel)) continue;
+          try {
+            const p = assertSafeSubpath(dstRoot, oldRel, "destination file");
+            if (!fs.lstatSync(p).isFile()) continue;
+            const lh = hashCanonicalBuffer(fs.readFileSync(p), oldRel, { stripHeader });
+            if (force || lh === knownHashes.get(oldRel)) {
+              vacatingSet.add(oldRel);
             }
-          }
+          } catch {}
         }
 
-        // Finish batch two-phase case renames
-        if (stagedBatchRenames.length > 0) {
-          for (const item of stagedBatchRenames) {
-            removeEmptyParents(path.dirname(item.oldDst), dstRoot);
+        const readyRenames = [];
+        for (const item of preCandidates) {
+          const blocker = findDirCaseBlocker(dstRoot, item.oldRel, item.newRel, vacatingSet);
+          if (blocker) {
+            batchCaseOldSet.add(item.oldRel);
+            blockedCaseNewSet.add(item.newRel);
+            const skipKey = `case-dir-blocked:${item.oldRel}->${item.newRel}`;
+            if (lastSkippedKey.get(item.newRel) !== skipKey) {
+              lastSkippedKey.set(item.newRel, skipKey);
+              onEvent({ type: "skipped-dirty", mount: name, file: item.newRel });
+            }
+            continue;
           }
-          for (const item of stagedBatchRenames) {
-            fs.mkdirSync(path.dirname(item.newDst), { recursive: true });
-            fs.renameSync(item.tmpDst, item.newDst);
-            if (!exactPathExists(dstRoot, item.newRel)) {
-              const skipKey = `case-dir-blocked:${item.oldRel}->${item.newRel}`;
-              if (lastSkippedKey.get(item.newRel) !== skipKey) {
-                lastSkippedKey.set(item.newRel, skipKey);
-                onEvent({ type: "skipped-dirty", mount: name, file: item.newRel });
-              }
-              continue;
-            }
-            if (knownHashes.has(item.oldRel)) {
-              const h = knownHashes.get(item.oldRel);
-              knownHashes.delete(item.oldRel);
-              knownHashes.set(item.newRel, h);
-            }
-            lastSkippedKey.delete(item.oldRel);
+          // If this path was previously blocked and the blocker is now gone, unblock it immediately!
+          if (lastSkippedKey.get(item.newRel)?.startsWith("case-dir-blocked:")) {
             lastSkippedKey.delete(item.newRel);
-            onEvent({ type: "synced", mount: name, file: item.newRel });
-            tickNeedsManifestCheck = true;
           }
+          readyRenames.push(item);
+        }
+
+        const stagedBatchRenames = [];
+        try {
+          for (const item of readyRenames) {
+            const tmpDst = path.join(
+              dstRoot,
+              `.graft-case-${process.pid}-${Date.now()}-${stagedBatchRenames.length}-${Math.random().toString(16).slice(2, 8)}`,
+            );
+            fs.renameSync(item.oldDst, tmpDst);
+            batchCaseOldSet.add(item.oldRel);
+            stagedBatchRenames.push({ ...item, tmpDst });
+          }
+
+          // Process remaining true deletions BEFORE restoring batch case renames so deleted siblings empty old dirs too!
+          for (const oldRel of lastSeenFiles) {
+            if (!currentSet.has(oldRel) && !batchCaseOldSet.has(oldRel)) {
+              try {
+                syncOne(oldRel);
+              } catch (err) {
+                reportErrorOnce(oldRel, err);
+              }
+            }
+          }
+
+          // Finish batch two-phase case renames
+          if (stagedBatchRenames.length > 0) {
+            for (const item of stagedBatchRenames) {
+              removeEmptyParents(path.dirname(item.oldDst), dstRoot);
+            }
+            for (const item of stagedBatchRenames) {
+              fs.mkdirSync(path.dirname(item.newDst), { recursive: true });
+              fs.renameSync(item.tmpDst, item.newDst);
+              item.restored = true;
+              if (!exactPathExists(dstRoot, item.newRel)) {
+                blockedCaseNewSet.add(item.newRel);
+                const skipKey = `case-dir-blocked:${item.oldRel}->${item.newRel}`;
+                if (lastSkippedKey.get(item.newRel) !== skipKey) {
+                  lastSkippedKey.set(item.newRel, skipKey);
+                  onEvent({ type: "skipped-dirty", mount: name, file: item.newRel });
+                }
+                continue;
+              }
+              if (knownHashes.has(item.oldRel)) {
+                const h = knownHashes.get(item.oldRel);
+                knownHashes.delete(item.oldRel);
+                knownHashes.set(item.newRel, h);
+              }
+              lastSkippedKey.delete(item.oldRel);
+              lastSkippedKey.delete(item.newRel);
+              onEvent({ type: "synced", mount: name, file: item.newRel });
+              tickNeedsManifestCheck = true;
+            }
+          }
+        } catch (err) {
+          for (const item of stagedBatchRenames) {
+            if (!item.restored && fs.existsSync(item.tmpDst)) {
+              try {
+                fs.mkdirSync(path.dirname(item.oldDst), { recursive: true });
+                fs.renameSync(item.tmpDst, item.oldDst);
+              } catch {}
+            }
+          }
+          throw err;
         }
 
         for (const rel of currentFiles) {
-          if (lastSkippedKey.get(rel)?.startsWith("case-dir-blocked:")) continue;
+          if (blockedCaseNewSet.has(rel)) continue;
           try {
             syncOne(rel);
           } catch (err) {
@@ -678,7 +701,19 @@ export function watchMounts(
           }, 50),
         );
       });
+      watcher.on("error", (err) => {
+        reportErrorOnce("*", err);
+      });
       watchers.push(watcher);
+      // In `fs` mode, `git commit` only mutates `.git/`, not `srcRoot`.
+      // While a manifest update is deferred due to dirty upstream git state, poll lightly until committed!
+      if (updateManifest && isGitRepo(srcRepoDir)) {
+        const deferredIv = setInterval(() => {
+          if (!warnedDirtyManifest) return;
+          runSyncPass();
+        }, 250);
+        intervals.push(deferredIv);
+      }
     }
 
     onEvent({ type: "watching", mount: name, srcRoot, dstRoot, mode, resolvedVia });
