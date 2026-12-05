@@ -14,6 +14,18 @@ const DEFAULT_EXCLUDES = [
  * Validates that `subPath` resolves strictly inside `rootDir` (blocks `../` traversal and NUL bytes).
  * Set `allowRoot: true` only for `mount.from` when sharing an entire upstream repository (`.`).
  */
+function hasGitPathSegment(p) {
+  return p
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((seg) => seg.toLowerCase() === ".git");
+}
+
+/**
+ * Validates that `subPath` resolves strictly inside `rootDir` (blocks `../` traversal, NUL bytes,
+ * Windows drive letters, and any `.git` path segment to prevent `.git/hooks` / `.git/config` attacks).
+ * Set `allowRoot: true` only for `mount.from` when sharing an entire upstream repository (`.`).
+ */
 export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot = false } = {}) {
   if (typeof subPath !== "string" || subPath.trim().length === 0) {
     throw new Error(`Invalid ${label}: must be a non-empty relative path.`);
@@ -21,8 +33,11 @@ export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot 
   if (subPath.includes("\0")) {
     throw new Error(`Invalid ${label}: contains NUL byte.`);
   }
-  if (path.isAbsolute(subPath)) {
+  if (path.isAbsolute(subPath) || /^[a-zA-Z]:[\\/]/.test(subPath)) {
     throw new Error(`Invalid ${label} "${subPath}": must be relative to repository root.`);
+  }
+  if (hasGitPathSegment(subPath)) {
+    throw new Error(`Unsafe ${label} "${subPath}": accessing ".git" paths is not allowed.`);
   }
   const base = path.resolve(rootDir);
   const resolved = path.resolve(base, subPath);
@@ -33,7 +48,42 @@ export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot 
   if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new Error(`Unsafe ${label} "${subPath}": escapes repository root.`);
   }
+  if (hasGitPathSegment(rel)) {
+    throw new Error(`Unsafe ${label} "${subPath}": accessing ".git" paths is not allowed.`);
+  }
   return resolved;
+}
+
+/**
+ * Walks every path segment strictly below `rootDir` up to and including `targetPath`
+ * and throws if any existing segment is a symbolic link.
+ * Allows `rootDir` itself to live under a symlinked parent (e.g. macOS `/var` -> `/private/var`),
+ * while blocking symlink escapes at or inside `mount.to`, `mount.from`, subdirectories, or leaf files.
+ */
+export function assertNoSymlinkSegments(rootDir, targetPath, label = "path") {
+  const base = path.resolve(rootDir);
+  const target = path.resolve(targetPath);
+  const rel = path.relative(base, target);
+  if (!rel) return;
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Unsafe ${label} "${targetPath}": escapes repository root.`);
+  }
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cur = base;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    let st;
+    try {
+      st = fs.lstatSync(cur);
+    } catch {
+      break;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(
+        `Unsafe ${label}: "${path.relative(base, cur).replace(/\\/g, "/")}" is a symbolic link. Symlinks inside grafted paths are not allowed.`,
+      );
+    }
+  }
 }
 
 /**
@@ -95,7 +145,7 @@ export function walkFilteredFiles(rootDir, { include, exclude } = {}) {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      if (entry.name.toLowerCase() === ".git" || entry.name === "node_modules") continue;
       // Never follow symlinks inside source trees (prevents loops, dangling crashes & root escapes)
       if (entry.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -146,7 +196,8 @@ export function writeFileAtomic(filePath, content, { mode } = {}) {
 export function removeEmptyParents(startDir, stopDir) {
   let cur = path.resolve(startDir);
   const stop = path.resolve(stopDir);
-  while (cur.startsWith(stop) && cur !== stop) {
+  const stopPrefix = stop.endsWith(path.sep) ? stop : `${stop}${path.sep}`;
+  while (cur.startsWith(stopPrefix) && cur !== stop) {
     try {
       const entries = fs.readdirSync(cur);
       if (entries.length > 0) break;
@@ -156,4 +207,23 @@ export function removeEmptyParents(startDir, stopDir) {
       break;
     }
   }
+}
+
+/**
+ * Case-exact existence check under `rootDir` (even on case-insensitive APFS/NTFS filesystems).
+ */
+export function exactPathExists(rootDir, rel) {
+  const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
+  let cur = path.resolve(rootDir);
+  for (const seg of segments) {
+    let entries;
+    try {
+      entries = fs.readdirSync(cur);
+    } catch {
+      return false;
+    }
+    if (!entries.includes(seg)) return false;
+    cur = path.join(cur, seg);
+  }
+  return true;
 }

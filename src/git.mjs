@@ -58,6 +58,39 @@ export function detectRepoSlug(repoDir) {
 }
 
 /**
+ * Resolves Git author/committer env vars for committing in `targetRepoDir`.
+ * If `targetRepoDir` (e.g. a remote cache clone) has no configured `user.name`/`user.email`,
+ * inherits them from `fallbackCwd` (the consumer repo) so per-repo identities and CI runners just work.
+ */
+export function resolveCommitAuthorEnv(targetRepoDir, fallbackCwd) {
+  const targetName = runGit(["config", "user.name"], targetRepoDir, { allowFailure: true });
+  const targetEmail = runGit(["config", "user.email"], targetRepoDir, { allowFailure: true });
+  if (targetName && targetEmail) return undefined;
+
+  const fallbackName =
+    targetName ||
+    process.env.GIT_AUTHOR_NAME ||
+    (fallbackCwd && isGitRepo(fallbackCwd) ? runGit(["config", "user.name"], fallbackCwd, { allowFailure: true }) : null);
+  const fallbackEmail =
+    targetEmail ||
+    process.env.GIT_AUTHOR_EMAIL ||
+    (fallbackCwd && isGitRepo(fallbackCwd) ? runGit(["config", "user.email"], fallbackCwd, { allowFailure: true }) : null);
+
+  if (!fallbackName || !fallbackEmail) {
+    throw new Error(
+      `Git author identity not configured. Set user.name and user.email (e.g. \`git config user.name "Your Name"\` and \`git config user.email "you@example.com"\`).`,
+    );
+  }
+
+  return {
+    GIT_AUTHOR_NAME: fallbackName,
+    GIT_AUTHOR_EMAIL: fallbackEmail,
+    GIT_COMMITTER_NAME: fallbackName,
+    GIT_COMMITTER_EMAIL: fallbackEmail,
+  };
+}
+
+/**
  * Detects the default branch of a local checkout or remote repo (`main`, `master`, `develop`, etc.).
  */
 export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
@@ -73,10 +106,11 @@ export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
   }
 
   if (repoSpec && (repoSpec.includes("/") || repoSpec.includes(":"))) {
+    assertSafeRepoSpec(repoSpec);
     const candidates = expandRepoCandidates(repoSpec);
     const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
     for (const url of candidates) {
-      const out = runGit(["ls-remote", "--symref", url, "HEAD"], os.tmpdir(), {
+      const out = runGit(["ls-remote", "--symref", "--", url, "HEAD"], os.tmpdir(), {
         allowFailure: true,
         env: gitEnv,
       });
@@ -106,11 +140,28 @@ export function fetchRemoteBranchIfExists(repoDir, branch) {
 
 export function resolveRefCommit(repoDir, ref) {
   if (!ref) return null;
-  return runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true });
+  if (typeof ref !== "string" || ref.startsWith("-")) return null;
+  if (ref.startsWith("refs/")) {
+    return runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true });
+  }
+  // Consistent branch-before-tag precedence across local checkouts, clones, and fetches
+  return (
+    runGit(["rev-parse", "--verify", `refs/heads/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
+    runGit(["rev-parse", "--verify", `refs/remotes/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
+    runGit(["rev-parse", "--verify", `refs/tags/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
+    runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true })
+  );
+}
+
+export function isAncestorCommit(repoDir, ancestor, descendant) {
+  if (!ancestor || !descendant || ancestor === descendant) return false;
+  return runGit(["merge-base", "--is-ancestor", ancestor, descendant], repoDir, { allowFailure: true }) !== null;
 }
 
 export function getFileAtCommit(repoDir, commit, repoRelPath) {
   if (!commit) return null;
+  assertSafeGitCommit(commit);
+  if (commit === "local") return null;
   const norm = repoRelPath.replace(/\\/g, "/").replace(/^\/+/, "");
   return runGitBuffer(["show", `${commit}:${norm}`], repoDir);
 }
@@ -131,6 +182,75 @@ export function isCommitSha(ref) {
   return typeof ref === "string" && /^[0-9a-f]{40}$/i.test(ref.trim());
 }
 
+/**
+ * Validates that a commit value from `graft.json` is either `"local"` or a 40-char hex SHA
+ * (blocks Git option injection such as `--upload-pack=...`).
+ */
+export function assertSafeGitCommit(commit) {
+  if (commit === null || commit === undefined) return;
+  if (typeof commit !== "string" || (commit !== "local" && !/^[0-9a-f]{7,40}$/i.test(commit))) {
+    throw new Error(`Unsafe Git commit "${String(commit)}": must be a hexadecimal commit SHA or "local".`);
+  }
+}
+
+/**
+ * Validates that a Git ref (branch, tag, SHA, or `refs/...`) cannot inject CLI options into Git.
+ */
+export function assertSafeGitRef(ref) {
+  if (typeof ref !== "string" || ref.trim().length === 0) {
+    throw new Error("Invalid Git ref: must be a non-empty string.");
+  }
+  if (ref.startsWith("-") || /[\s\0~^:?*[\\]/.test(ref) || ref.includes("..") || ref.includes("@{")) {
+    throw new Error(`Unsafe Git ref "${ref}": must not start with "-" or contain unsafe ref characters.`);
+  }
+}
+
+/**
+ * Validates a repository URL or shorthand slug against Git option injection and unsafe URL schemes.
+ */
+export function assertSafeRepoSpec(repoSpec) {
+  if (typeof repoSpec !== "string" || repoSpec.trim().length === 0) {
+    throw new Error("Invalid repo specifier: must be a non-empty string.");
+  }
+  const s = repoSpec.trim();
+  if (s.startsWith("-") || s.includes("\0") || /\s/.test(s)) {
+    throw new Error(`Unsafe repo specifier "${repoSpec}": must not start with "-" or contain whitespace.`);
+  }
+  if (s.includes("://")) {
+    if (!/^(?:https?|ssh|git|file):\/\//i.test(s)) {
+      throw new Error(`Unsupported repo URL scheme in "${repoSpec}": allowed schemes are https://, http://, ssh://, git://, file://.`);
+    }
+    if (/^ssh:\/\/(?:[^/@]*@)?-/i.test(s)) {
+      throw new Error(`Unsafe SSH hostname in "${repoSpec}": hostname must not start with "-".`);
+    }
+  }
+  if (/^git@-/i.test(s)) {
+    throw new Error(`Unsafe SSH hostname in "${repoSpec}": hostname must not start with "-".`);
+  }
+}
+
+/**
+ * Validates a Git branch name up front so leading `-` (option injection) or malformed refs
+ * produce a clear error instead of raw `git branch` usage text.
+ */
+export function assertValidBranchName(branch) {
+  if (typeof branch !== "string" || branch.trim().length === 0) {
+    throw new Error("Invalid branch name: must be a non-empty string.");
+  }
+  if (branch.startsWith("-")) {
+    throw new Error(`Invalid branch name "${branch}": branch names cannot start with "-".`);
+  }
+  if (branch.startsWith("refs/")) {
+    throw new Error(
+      `Invalid branch name "${branch}": pass a short branch name without the "refs/" prefix (e.g. "${branch.replace(/^refs\/heads\//, "")}").`,
+    );
+  }
+  const ok = runGit(["check-ref-format", "--branch", branch], os.tmpdir(), { allowFailure: true });
+  if (ok === null) {
+    throw new Error(`Invalid Git branch name "${branch}".`);
+  }
+}
+
 export function getCacheRoot() {
   return process.env.GRAFT_CACHE_DIR || path.join(os.homedir(), ".cache", "graft");
 }
@@ -140,28 +260,49 @@ function sleepSync(ms) {
   Atomics.wait(arr, 0, 0, ms);
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means process exists under another user; ESRCH means definitely dead
+    return err?.code === "EPERM";
+  }
+}
+
 /**
  * Atomic cross-process directory lock so concurrent agents/terminals never corrupt
  * the shared Git cache (`~/.cache/graft/repos/<key>`).
+ * Automatically reclaims dead-PID locks immediately instead of hanging until timeout.
  */
 export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_000 } = {}) {
   const locksDir = path.join(getCacheRoot(), "locks");
   fs.mkdirSync(locksDir, { recursive: true });
   const lockPath = path.join(locksDir, `${lockName}.lock`);
+  const pidPath = path.join(lockPath, "pid");
   const deadline = Date.now() + timeoutMs;
 
   let acquired = false;
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(lockPath);
-      fs.writeFileSync(path.join(lockPath, "pid"), `${process.pid}\n`, "utf8");
+      fs.writeFileSync(pidPath, `${process.pid}\n`, "utf8");
       acquired = true;
       break;
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
       try {
         const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > staleMs) {
+        const ageMs = Date.now() - stat.mtimeMs;
+        let deadOwner = false;
+        if (ageMs > 100 && fs.existsSync(pidPath)) {
+          const rawPid = Number(fs.readFileSync(pidPath, "utf8").trim());
+          if (Number.isInteger(rawPid) && !isPidAlive(rawPid)) {
+            deadOwner = true;
+          }
+        }
+        if (deadOwner || ageMs > staleMs) {
           fs.rmSync(lockPath, { recursive: true, force: true });
           continue;
         }
@@ -192,6 +333,7 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
  */
 export function expandRepoCandidates(repoSpec) {
   if (!repoSpec || typeof repoSpec !== "string") return [];
+  assertSafeRepoSpec(repoSpec);
   const s = repoSpec.trim();
   if (s.includes("://") || s.startsWith("git@")) return [s];
 
@@ -225,6 +367,7 @@ export function formatPrUrl(remoteUrl, branch) {
 }
 
 function cloneRefIntoCache(candidates, ref, cacheDir) {
+  assertSafeGitRef(ref);
   let lastErr = null;
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
 
@@ -232,28 +375,34 @@ function cloneRefIntoCache(candidates, ref, cacheDir) {
     fs.rmSync(cacheDir, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
     try {
-      if (isCommitSha(ref)) {
+      if (isCommitSha(ref) || ref.startsWith("refs/")) {
         fs.mkdirSync(cacheDir, { recursive: true });
         runGit(["init"], cacheDir, { env: gitEnv });
-        runGit(["remote", "add", "origin", url], cacheDir, { env: gitEnv });
-        const fetchedSha = runGit(["fetch", "--depth", "1", "origin", ref], cacheDir, {
+        runGit(["remote", "add", "origin", "--", url], cacheDir, { env: gitEnv });
+        const depth = isCommitSha(ref) ? "1" : "20";
+        const fetchedRef = runGit(["fetch", "--depth", depth, "origin", "--", ref], cacheDir, {
           allowFailure: true,
           env: gitEnv,
         });
-        if (fetchedSha === null) {
+        if (fetchedRef !== null) {
+          runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+        } else {
           // Older Git servers or bare local repos without allowReachableSHA1InWant: fetch full repo
           runGit(["fetch", "origin"], cacheDir, { env: gitEnv });
+          const target = resolveRefCommit(cacheDir, ref) || resolveRefCommit(cacheDir, `origin/${ref.replace(/^refs\/heads\//, "")}`);
+          if (!target) {
+            throw new Error(`Ref "${ref}" not found in "${url}".`);
+          }
+          runGit(["checkout", "--force", target], cacheDir, { env: gitEnv });
         }
-        runGit(["checkout", "--force", ref], cacheDir, { env: gitEnv });
       } else {
-        const cloned = runGit(["clone", "--depth", "20", "--branch", ref, url, cacheDir], os.tmpdir(), {
+        const cloned = runGit(["clone", "--depth", "20", "--branch", ref, "--", url, cacheDir], os.tmpdir(), {
           allowFailure: true,
           env: gitEnv,
         });
         if (cloned === null) {
-          // Fallback: ref might be a short SHA or unadvertised ref; try standard clone + checkout
           fs.rmSync(cacheDir, { recursive: true, force: true });
-          runGit(["clone", url, cacheDir], os.tmpdir(), { env: gitEnv });
+          runGit(["clone", "--", url, cacheDir], os.tmpdir(), { env: gitEnv });
           const checked = runGit(["checkout", "--force", ref], cacheDir, { allowFailure: true, env: gitEnv });
           if (checked === null) {
             const actualDefault = getCurrentBranch(cacheDir);
@@ -273,11 +422,12 @@ function cloneRefIntoCache(candidates, ref, cacheDir) {
 }
 
 function fetchRefInCache(cacheDir, ref) {
+  assertSafeGitRef(ref);
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
   if (isCommitSha(ref)) {
     const ok = resolveRefCommit(cacheDir, ref);
     if (!ok) {
-      const fetched = runGit(["fetch", "--depth", "1", "origin", ref], cacheDir, {
+      const fetched = runGit(["fetch", "--depth", "1", "origin", "--", ref], cacheDir, {
         allowFailure: true,
         env: gitEnv,
       });
@@ -289,7 +439,38 @@ function fetchRefInCache(cacheDir, ref) {
     return;
   }
 
-  const fetched = runGit(["fetch", "origin", ref, "--depth", "20"], cacheDir, {
+  if (ref.startsWith("refs/")) {
+    const fetchedExact = runGit(["fetch", "origin", "--depth", "20", "--", ref], cacheDir, {
+      allowFailure: true,
+      env: gitEnv,
+    });
+    if (fetchedExact === null) {
+      throw new Error(`Ref "${ref}" not found in upstream repository.`);
+    }
+    runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+    return;
+  }
+
+  // Prefer branch (`refs/heads/<ref>`) over tag (`refs/tags/<ref>`) for consistent ambiguous-ref resolution
+  const fetchedBranch = runGit(["fetch", "origin", "--depth", "20", "--", `refs/heads/${ref}`], cacheDir, {
+    allowFailure: true,
+    env: gitEnv,
+  });
+  if (fetchedBranch !== null) {
+    runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+    return;
+  }
+
+  const fetchedTag = runGit(["fetch", "origin", "--depth", "20", "--", `refs/tags/${ref}`], cacheDir, {
+    allowFailure: true,
+    env: gitEnv,
+  });
+  if (fetchedTag !== null) {
+    runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+    return;
+  }
+
+  const fetched = runGit(["fetch", "origin", "--depth", "20", "--", ref], cacheDir, {
     allowFailure: true,
     env: gitEnv,
   });
@@ -311,11 +492,12 @@ function fetchRefInCache(cacheDir, ref) {
  */
 export function ensureCommitAvailable(repoDir, commit) {
   if (!commit || commit === "local") return false;
+  assertSafeGitCommit(commit);
   if (resolveRefCommit(repoDir, commit)) return true;
   if (!hasRemote(repoDir, "origin")) return false;
 
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
-  const targeted = runGit(["fetch", "--depth", "1", "origin", commit], repoDir, {
+  const targeted = runGit(["fetch", "--depth", "1", "origin", "--", commit], repoDir, {
     allowFailure: true,
     env: gitEnv,
   });
@@ -328,6 +510,21 @@ export function ensureCommitAvailable(repoDir, commit) {
     runGit(["fetch", "origin"], repoDir, { allowFailure: true, env: gitEnv });
   }
   return Boolean(resolveRefCommit(repoDir, commit));
+}
+
+/**
+ * Per-consumer-repo lock so concurrent `graft pull`/`push`/`add`/`remove` calls on different mounts
+ * in the same repository never clobber each other's `graft.json` updates.
+ */
+export function withRepoLock(cwd, fn) {
+  let realCwd = path.resolve(cwd);
+  try {
+    realCwd = fs.realpathSync(realCwd);
+  } catch {
+    // directory may not exist yet
+  }
+  const key = createHash("sha1").update(realCwd).digest("hex").slice(0, 12);
+  return withCacheLock(`workspace-${key}`, fn);
 }
 
 /**
@@ -397,7 +594,7 @@ export function resolveSourceRepo(
     if (!fs.existsSync(path.join(cacheDir, ".git"))) {
       if (!allowClone) {
         throw new Error(
-          `Upstream "${repoSpec}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to clone it, or link a local checkout with \`graft link ${mountName || repoSpec} <path>\`.`,
+          `Upstream "${repoSpec}" at ref "${ref}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to fetch it, or link a local checkout with \`graft link ${mountName || repoSpec} <path>\`.`,
         );
       }
       cloneRefIntoCache(candidates, ref, cacheDir);

@@ -7,6 +7,21 @@ import { readManifest } from "./manifest.mjs";
 
 export const LOCAL_LINKS_FILENAME = ".graft.local.json";
 
+const FORBIDDEN_LINK_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+]);
+
+function assertValidLinkKey(key) {
+  if (typeof key !== "string" || key.trim().length === 0 || FORBIDDEN_LINK_KEYS.has(key)) {
+    throw new Error(`Invalid link key "${String(key)}".`);
+  }
+}
+
 export function getConfigRoot() {
   return process.env.GRAFT_CONFIG_DIR || path.join(os.homedir(), ".config", "graft");
 }
@@ -40,18 +55,34 @@ export function normalizeRepoKey(repoSpec) {
 
 export function readGlobalLinks() {
   const fp = getGlobalLinksPath();
-  if (!fs.existsSync(fp)) return { version: 1, repos: {} };
+  if (!fs.existsSync(fp)) return { version: 1, repos: Object.create(null) };
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return { version: 1, repos: parsed?.repos && typeof parsed.repos === "object" ? parsed.repos : {} };
-  } catch {
-    return { version: 1, repos: {} };
+    parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+  } catch (err) {
+    throw new Error(`Failed to parse ${fp}: ${err instanceof Error ? err.message : String(err)}`);
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.repos || typeof parsed.repos !== "object" || Array.isArray(parsed.repos)) {
+    throw new Error(`Invalid ${fp}: expected { "version": 1, "repos": { ... } }`);
+  }
+  if (parsed.version !== undefined && parsed.version !== 1) {
+    throw new Error(`Unsupported version "${String(parsed.version)}" in ${fp}: expected version 1.`);
+  }
+  const safeRepos = Object.create(null);
+  for (const [k, v] of Object.entries(parsed.repos ?? {})) {
+    assertValidLinkKey(k);
+    if (typeof v !== "string" || v.trim().length === 0) {
+      throw new Error(`Invalid path value for "${k}" in ${fp}: expected a non-empty string.`);
+    }
+    safeRepos[k] = v;
+  }
+  return { version: 1, repos: safeRepos };
 }
 
 export function writeGlobalLinks(data) {
-  const sorted = {};
+  const sorted = Object.create(null);
   for (const k of Object.keys(data.repos ?? {}).sort()) {
+    assertValidLinkKey(k);
     sorted[k] = data.repos[k];
   }
   writeFileAtomic(getGlobalLinksPath(), `${JSON.stringify({ version: 1, repos: sorted }, null, 2)}\n`);
@@ -59,13 +90,39 @@ export function writeGlobalLinks(data) {
 
 export function readRepoLocalLinks(cwd) {
   const fp = path.join(cwd, LOCAL_LINKS_FILENAME);
-  if (!fs.existsSync(fp)) return { version: 1, mounts: {} };
+  if (!fs.existsSync(fp)) return { version: 1, mounts: Object.create(null), pushedBranches: Object.create(null) };
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return { version: 1, mounts: parsed?.mounts && typeof parsed.mounts === "object" ? parsed.mounts : {} };
-  } catch {
-    return { version: 1, mounts: {} };
+    parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+  } catch (err) {
+    throw new Error(`Failed to parse ${fp}: ${err instanceof Error ? err.message : String(err)}`);
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.mounts || typeof parsed.mounts !== "object" || Array.isArray(parsed.mounts)) {
+    throw new Error(`Invalid ${fp}: expected { "version": 1, "mounts": { ... } }`);
+  }
+  if (parsed.version !== undefined && parsed.version !== 1) {
+    throw new Error(`Unsupported version "${String(parsed.version)}" in ${fp}: expected version 1.`);
+  }
+  const safeMounts = Object.create(null);
+  for (const [k, v] of Object.entries(parsed.mounts)) {
+    assertValidLinkKey(k);
+    if (typeof v !== "string" || v.trim().length === 0) {
+      throw new Error(`Invalid path value for "${k}" in ${fp}: expected a non-empty string.`);
+    }
+    safeMounts[k] = v;
+  }
+  const safePushed = Object.create(null);
+  if (parsed.pushedBranches && typeof parsed.pushedBranches === "object" && !Array.isArray(parsed.pushedBranches)) {
+    for (const [mName, branches] of Object.entries(parsed.pushedBranches)) {
+      if (FORBIDDEN_LINK_KEYS.has(mName) || !branches || typeof branches !== "object" || Array.isArray(branches)) continue;
+      const bMap = Object.create(null);
+      for (const [bName, sha] of Object.entries(branches)) {
+        if (!FORBIDDEN_LINK_KEYS.has(bName) && typeof sha === "string") bMap[bName] = sha;
+      }
+      safePushed[mName] = bMap;
+    }
+  }
+  return { version: 1, mounts: safeMounts, pushedBranches: safePushed };
 }
 
 /**
@@ -96,19 +153,56 @@ export function ensureGitInfoExclude(cwd, entry = LOCAL_LINKS_FILENAME) {
 export function writeRepoLocalLinks(cwd, data) {
   const fp = path.join(cwd, LOCAL_LINKS_FILENAME);
   const mounts = data.mounts ?? {};
-  if (Object.keys(mounts).length === 0) {
+  const pushedBranches = data.pushedBranches ?? {};
+  const hasPushed = Object.keys(pushedBranches).some((k) => Object.keys(pushedBranches[k] ?? {}).length > 0);
+  if (Object.keys(mounts).length === 0 && !hasPushed) {
     if (fs.existsSync(fp)) fs.unlinkSync(fp);
     return;
   }
-  const sorted = {};
+  const sorted = Object.create(null);
   for (const k of Object.keys(mounts).sort()) {
+    assertValidLinkKey(k);
     sorted[k] = mounts[k];
   }
-  writeFileAtomic(fp, `${JSON.stringify({ version: 1, mounts: sorted }, null, 2)}\n`);
+  const payload = { version: 1, mounts: sorted };
+  if (hasPushed) {
+    const sortedPushed = Object.create(null);
+    for (const mName of Object.keys(pushedBranches).sort()) {
+      const bObj = pushedBranches[mName];
+      if (!bObj || Object.keys(bObj).length === 0) continue;
+      const sb = Object.create(null);
+      for (const bName of Object.keys(bObj).sort()) sb[bName] = bObj[bName];
+      sortedPushed[mName] = sb;
+    }
+    payload.pushedBranches = sortedPushed;
+  }
+  writeFileAtomic(fp, `${JSON.stringify(payload, null, 2)}\n`);
   ensureGitInfoExclude(cwd, LOCAL_LINKS_FILENAME);
 }
 
+export function getLastPushedBranchCommit(cwd, mountName, branch) {
+  try {
+    const data = readRepoLocalLinks(cwd);
+    const bMap = data.pushedBranches?.[mountName];
+    return bMap && Object.hasOwn(bMap, branch) ? bMap[branch] : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordPushedBranchCommit(cwd, mountName, branch, commitSha) {
+  if (!mountName || !branch || !commitSha || FORBIDDEN_LINK_KEYS.has(mountName) || FORBIDDEN_LINK_KEYS.has(branch)) {
+    return;
+  }
+  const data = readRepoLocalLinks(cwd);
+  if (!data.pushedBranches) data.pushedBranches = Object.create(null);
+  if (!data.pushedBranches[mountName]) data.pushedBranches[mountName] = Object.create(null);
+  data.pushedBranches[mountName][branch] = commitSha;
+  writeRepoLocalLinks(cwd, data);
+}
+
 export function setRepoLocalLink(cwd, mountName, localPath) {
+  assertValidLinkKey(mountName);
   const data = readRepoLocalLinks(cwd);
   data.mounts[mountName] = localPath;
   writeRepoLocalLinks(cwd, data);
@@ -116,7 +210,7 @@ export function setRepoLocalLink(cwd, mountName, localPath) {
 
 export function removeRepoLocalLink(cwd, mountName) {
   const data = readRepoLocalLinks(cwd);
-  if (mountName in data.mounts) {
+  if (Object.hasOwn(data.mounts, mountName)) {
     delete data.mounts[mountName];
     writeRepoLocalLinks(cwd, data);
     return true;
@@ -139,15 +233,19 @@ export function linkRepo(repoOrMount, localPath, { cwd = process.cwd(), projectL
   }
 
   if (projectLocal) {
-    setRepoLocalLink(cwd, repoOrMount, absLocal);
-    return { scope: "project-local", key: repoOrMount, path: absLocal };
+    assertValidLinkKey(repoOrMount);
+    const key = repoOrMount.includes("/") || repoOrMount.includes(":") ? normalizeRepoKey(repoOrMount) : repoOrMount;
+    setRepoLocalLink(cwd, key, absLocal);
+    return { scope: "project-local", key, path: absLocal };
   }
+
+  assertValidLinkKey(repoOrMount);
 
   let targetKey = repoOrMount;
   let matchedMount = false;
   try {
     const manifest = readManifest(cwd);
-    if (manifest.mounts[repoOrMount]?.repo) {
+    if (Object.hasOwn(manifest.mounts, repoOrMount) && manifest.mounts[repoOrMount]?.repo) {
       targetKey = manifest.mounts[repoOrMount].repo;
       matchedMount = true;
     }
@@ -169,15 +267,18 @@ export function linkRepo(repoOrMount, localPath, { cwd = process.cwd(), projectL
 
 export function unlinkRepo(repoOrMount, { cwd = process.cwd(), projectLocal = false } = {}) {
   if (!repoOrMount) throw new Error("unlinkRepo requires <repo-or-mount>.");
+  assertValidLinkKey(repoOrMount);
   if (projectLocal) {
-    const removed = removeRepoLocalLink(cwd, repoOrMount);
-    return { scope: "project-local", key: repoOrMount, removed };
+    const norm = repoOrMount.includes("/") || repoOrMount.includes(":") ? normalizeRepoKey(repoOrMount) : repoOrMount;
+    const removedNorm = removeRepoLocalLink(cwd, norm);
+    const removedRaw = norm !== repoOrMount ? removeRepoLocalLink(cwd, repoOrMount) : false;
+    return { scope: "project-local", key: norm, removed: removedNorm || removedRaw };
   }
 
   let targetKey = repoOrMount;
   try {
     const manifest = readManifest(cwd);
-    if (manifest.mounts[repoOrMount]?.repo) {
+    if (Object.hasOwn(manifest.mounts, repoOrMount) && manifest.mounts[repoOrMount]?.repo) {
       targetKey = manifest.mounts[repoOrMount].repo;
     }
   } catch {
@@ -186,7 +287,7 @@ export function unlinkRepo(repoOrMount, { cwd = process.cwd(), projectLocal = fa
 
   const key = normalizeRepoKey(targetKey);
   const data = readGlobalLinks();
-  const existed = key in data.repos || repoOrMount in data.repos;
+  const existed = Object.hasOwn(data.repos, key) || Object.hasOwn(data.repos, repoOrMount);
   delete data.repos[key];
   delete data.repos[repoOrMount];
   writeGlobalLinks(data);
@@ -238,13 +339,21 @@ export function resolveLocalLink(cwd, mountName, mount, { localOverride = null }
   const envVal = process.env[envName];
   if (envVal) {
     const candidate = path.resolve(cwd, envVal);
-    if (fs.existsSync(candidate)) {
-      return { dir: candidate, via: `env:${envName}` };
+    if (!fs.existsSync(candidate)) {
+      throw new Error(`Environment variable ${envName} points to non-existent path: ${candidate}`);
     }
+    return { dir: candidate, via: `env:${envName}` };
   }
 
   const localLinks = readRepoLocalLinks(cwd);
-  const repoLocalVal = localLinks.mounts[mountName];
+  const normRepo = mount?.repo ? normalizeRepoKey(mount.repo) : null;
+  const repoLocalVal = Object.hasOwn(localLinks.mounts, mountName)
+    ? localLinks.mounts[mountName]
+    : normRepo && Object.hasOwn(localLinks.mounts, normRepo)
+      ? localLinks.mounts[normRepo]
+      : mount?.repo && Object.hasOwn(localLinks.mounts, mount.repo)
+        ? localLinks.mounts[mount.repo]
+        : null;
   if (repoLocalVal) {
     const candidate = path.resolve(cwd, repoLocalVal);
     if (fs.existsSync(candidate)) {
@@ -255,7 +364,11 @@ export function resolveLocalLink(cwd, mountName, mount, { localOverride = null }
   if (mount?.repo) {
     const globalLinks = readGlobalLinks();
     const norm = normalizeRepoKey(mount.repo);
-    const linked = globalLinks.repos[norm] ?? globalLinks.repos[mount.repo];
+    const linked = Object.hasOwn(globalLinks.repos, norm)
+      ? globalLinks.repos[norm]
+      : Object.hasOwn(globalLinks.repos, mount.repo)
+        ? globalLinks.repos[mount.repo]
+        : null;
     if (linked && fs.existsSync(linked)) {
       return { dir: path.resolve(linked), via: "machine-link" };
     }

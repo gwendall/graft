@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - name: Run unit, chaos, and CLI tests under Bun
-        run: bun test test/graft.test.mjs test/chaos.test.mjs test/cli.test.mjs
+      - name: Run full test & regression suite under Bun
+        run: bun test --timeout 30000 test/*.test.mjs
       - name: Run 1,000-file stress eval under Bun
         run: bun test/stress.eval.mjs

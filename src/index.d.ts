@@ -57,6 +57,7 @@ export interface PushMountOptions {
   commitMessage?: string | null;
   dryRun?: boolean;
   remote?: boolean;
+  force?: boolean;
   localOverride?: string | null;
 }
 
@@ -78,7 +79,7 @@ export interface PushMountResult {
 
 export interface CheckMountReport {
   name: string;
-  state: "in-sync" | "behind" | "local-edits" | "diverged" | "conflicted" | "broken";
+  state: "in-sync" | "behind" | "local-edits" | "diverged" | "conflicted" | "broken" | "source-error";
   repo: string;
   from: string;
   to: string;
@@ -118,7 +119,7 @@ export interface DoctorReport {
 }
 
 export interface WatchEvent {
-  type: "watching" | "synced" | "removed" | "skipped-dirty" | "error";
+  type: "watching" | "synced" | "removed" | "skipped-dirty" | "source-missing" | "source-restored" | "error";
   mount: string;
   file?: string;
   srcRoot?: string;
@@ -188,7 +189,7 @@ export function stampProvenanceHeader(
   meta: { repo: string; sourceRelPath: string; commit: string },
 ): string;
 export function stripProvenanceHeader(text: string, relPath: string): string;
-export function hashCanonicalBuffer(buf: Buffer, relPath: string): string;
+export function hashCanonicalBuffer(buf: Buffer, relPath: string, opts?: { stripHeader?: boolean }): string;
 export function hasConflictMarkers(buf: Buffer): boolean;
 export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | null;
 export function walkFilteredFiles(rootDir: string, opts?: { include?: string[]; exclude?: string[] }): string[];
@@ -203,7 +204,7 @@ export function threeWayMerge(
 export function resolveSourceRepo(
   cwd: string,
   mount: Partial<GraftMountConfig>,
-  opts?: { mountName?: string; fetchRemote?: boolean; localOverride?: string | null },
+  opts?: { mountName?: string; fetchRemote?: boolean; allowClone?: boolean; localOverride?: string | null },
 ): { dir: string; isLocalCheckout: boolean; resolvedVia: string };
 export function expandRepoCandidates(repoSpec: string): string[];
 export function detectDefaultBranch(opts?: { localDir?: string | null; repoSpec?: string | null }): string;

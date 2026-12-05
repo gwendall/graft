@@ -119,7 +119,7 @@ For each mount, `graft` looks up the upstream repository in this exact order:
   // Synced by graft. Edit upstream or run `graft push` to send local fixes upstream.
   ```
 - **Expo / React Native / Metro just works.** Unlike `npm link` or `pnpm link`, `graft watch` writes real atomic files with zero symlinks, so Metro Fast Refresh, EAS Build, Xcode, and Docker never break on duplicate `react` instances or out-of-root symlinks.
-- **Clean `git status` during live watch.** `graft watch` tracks synced hashes in memory without churning `graft.json` on every `Cmd+S` (pass `--update-manifest` if you want manifest updates on save).
+- **Clean `git status` during live watch.** `graft watch` tracks synced hashes in memory without churning `graft.json` on every `Cmd+S` (pass `--update-manifest` to update `graft.json` automatically for non-Git or cleanly committed upstreams; uncommitted Git WIP is safely deferred so `graft pull` never reverts work).
 - **No private registry tokens in CI.** Vercel, Fly, EAS, and GitHub Actions build your consumer repo directly from its own Git tree with zero extra secrets.
 
 ---

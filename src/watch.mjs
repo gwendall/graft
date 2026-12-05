@@ -1,23 +1,84 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  assertNoSymlinkSegments,
   assertSafeSubpath,
   matchesPatterns,
   removeEmptyParents,
   walkFilteredFiles,
   writeFileAtomic,
 } from "./files.mjs";
-import { getHeadCommit, resolveSourceRepo } from "./git.mjs";
+import { getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
 import { readManifest, writeManifest } from "./manifest.mjs";
 import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.mjs";
 
 /**
+ * Verifies exact-case existence of every path segment under `rootDir` (never fooled by
+ * case-insensitive `fs.existsSync` on macOS APFS / Windows NTFS).
+ */
+function exactPathExists(rootDir, rel) {
+  const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
+  let cur = path.resolve(rootDir);
+  for (const seg of segments) {
+    let entries;
+    try {
+      entries = fs.readdirSync(cur);
+    } catch {
+      return false;
+    }
+    if (!entries.includes(seg)) return false;
+    cur = path.join(cur, seg);
+  }
+  return true;
+}
+
+/**
+ * Finds an existing on-disk relative path in `rootDir` that matches `rel` case-insensitively
+ * with different casing (e.g. `Foo.ts` when `rel` is `foo.ts`).
+ */
+function findCaseInsensitiveMatch(rootDir, rel) {
+  const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
+  let cur = path.resolve(rootDir);
+  const actualSegs = [];
+  for (const seg of segments) {
+    let entries;
+    try {
+      entries = fs.readdirSync(cur);
+    } catch {
+      return null;
+    }
+    if (entries.includes(seg)) {
+      actualSegs.push(seg);
+      cur = path.join(cur, seg);
+      continue;
+    }
+    const lower = seg.toLowerCase();
+    const match = entries.find((e) => e.toLowerCase() === lower);
+    if (!match) return null;
+    actualSegs.push(match);
+    cur = path.join(cur, match);
+  }
+  const actualRel = actualSegs.join("/");
+  return actualRel === rel ? null : actualRel;
+}
+
+function findBlockingFileAncestor(dstRoot, dstPath) {
+  const rootResolved = path.resolve(dstRoot);
+  let cur = path.dirname(path.resolve(dstPath));
+  while (cur.startsWith(rootResolved) && cur !== rootResolved) {
+    if (fs.existsSync(cur)) {
+      const st = fs.lstatSync(cur);
+      if (st.isFile() || st.isSymbolicLink()) return cur;
+    }
+    cur = path.dirname(cur);
+  }
+  return null;
+}
+
+/**
  * Live local file-copy watcher (zero symlinks -> 100% Expo Metro / Vite / Next compatible).
- * Mirrors upstream edits into the consumer repo in < 50ms while refusing to overwrite
- * locally modified files unless `force` is enabled.
- *
- * - Keeps `graft.json` clean during rapid dev edits (tracks synced hashes in memory unless `updateManifest: true`).
- * - Supports `pollIntervalMs` fallback (`--poll`) for Docker bind mounts, WSL2, NFS, and Syncthing.
+ * Mirrors upstream edits, file <-> dir swaps, and case-only renames into the consumer repo
+ * in < 50ms while refusing to overwrite locally modified files unless `force` is enabled.
  */
 export function watchMounts(
   cwd,
@@ -41,8 +102,10 @@ export function watchMounts(
   const timers = new Map();
 
   for (const name of names) {
+    if (!Object.hasOwn(manifest.mounts, name)) {
+      throw new Error(`Mount "${name}" not found in graft.json.`);
+    }
     const mount = manifest.mounts[name];
-    if (!mount) throw new Error(`Mount "${name}" not found in graft.json.`);
     const { dir: srcRepoDir, isLocalCheckout, resolvedVia } = resolveSourceRepo(cwd, mount, {
       mountName: name,
       fetchRemote: false,
@@ -56,46 +119,215 @@ export function watchMounts(
 
     const srcRoot = assertSafeSubpath(srcRepoDir, mount.from, "mount.from", { allowRoot: true });
     const dstRoot = assertSafeSubpath(cwd, mount.to, "mount.to");
+    assertNoSymlinkSegments(srcRepoDir, srcRoot, "mount.from");
+    assertNoSymlinkSegments(cwd, dstRoot, "mount.to");
     if (!fs.existsSync(srcRoot)) {
       throw new Error(`Source directory does not exist: ${srcRoot}`);
     }
 
-    // Track last-synced hashes in memory so we protect dirty local edits without churning graft.json on every save
+    const stripHeader = mount.header !== false;
     const knownHashes = new Map(Object.entries(mount.files ?? {}));
-    // Deduplicate repeated skipped-dirty events (especially under --poll)
     const lastSkippedKey = new Map();
+    const lastErrorKey = new Map();
+    let warnedDirtyManifest = false;
 
-    const persistManifestIfRequested = (rel, upHash, commit, removed = false) => {
+    const reportErrorOnce = (fileKey, err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (lastErrorKey.get(fileKey) === msg) return;
+      lastErrorKey.set(fileKey, msg);
+      onEvent({ type: "error", mount: name, file: fileKey, error: err });
+    };
+
+    const persistManifestIfRequested = (rel, upHash, commit, { removed = false, renamedFrom = null } = {}) => {
       if (!updateManifest) return;
-      const currentManifest = readManifest(cwd);
-      const m = currentManifest.mounts[name];
-      if (!m) return;
-      m.files = m.files ?? {};
-      if (removed) {
-        delete m.files[rel];
-      } else {
-        m.commit = commit;
-        m.files[rel] = upHash;
+      let snapshotFiles = null;
+      let resolvedCommit = commit;
+      const upstreamIsGit = isGitRepo(srcRepoDir);
+      if (upstreamIsGit) {
+        const subPath = mount.from === "." ? undefined : mount.from;
+        const targetRef = mount.ref || "main";
+        const curBranch = getCurrentBranch(srcRepoDir);
+        const headCommit = getHeadCommit(srcRepoDir);
+        const refCommit = resolveRefCommit(srcRepoDir, targetRef);
+        const onTrackedRef = curBranch === targetRef || (headCommit && refCommit && headCommit === refCommit);
+        const isDirty = getRepoDirtyFiles(srcRepoDir, subPath).length > 0;
+        // Never write graft.json from uncommitted WIP, wrong upstream branch, or partial snapshot with skipped dirty files!
+        if (isDirty || !onTrackedRef || lastSkippedKey.size > 0) {
+          if (!warnedDirtyManifest) {
+            warnedDirtyManifest = true;
+            onEvent({ type: "manifest-deferred", mount: name });
+          }
+          return;
+        }
+        if (headCommit) resolvedCommit = headCommit;
+      } else if (lastSkippedKey.size > 0) {
+        return;
       }
-      writeManifest(cwd, currentManifest);
+
+      if (upstreamIsGit || !rel) {
+        // Verify full mount snapshot matches upstream before writing graft.json (works for BOTH Git and non-Git upstreams!)
+        const upFiles = walkFilteredFiles(srcRoot, mount);
+        snapshotFiles = Object.create(null);
+        for (const f of upFiles) {
+          const dPath = path.join(dstRoot, f);
+          if (!exactPathExists(dstRoot, f)) return;
+          try {
+            if (!fs.lstatSync(dPath).isFile()) return;
+            const lh = hashCanonicalBuffer(fs.readFileSync(dPath), f, { stripHeader });
+            const uh = hashCanonicalBuffer(fs.readFileSync(path.join(srcRoot, f)), f, { stripHeader });
+            if (lh !== uh) return;
+            snapshotFiles[f] = uh;
+          } catch {
+            return;
+          }
+        }
+      }
+      warnedDirtyManifest = false;
+      withRepoLock(cwd, () => {
+        const currentManifest = readManifest(cwd);
+        const m = currentManifest.mounts[name];
+        if (!m) return;
+        const prevCommit = m.commit;
+        const prevFiles = m.files ?? Object.create(null);
+        if (snapshotFiles) {
+          // Ensure no previously-tracked deleted file is still lingering unsynced in dstRoot
+          for (const prev of Object.keys(prevFiles)) {
+            if (!(prev in snapshotFiles) && exactPathExists(dstRoot, prev)) {
+              try {
+                if (fs.lstatSync(path.join(dstRoot, prev)).isFile()) return;
+              } catch {}
+            }
+          }
+          const nextCommit = resolvedCommit || prevCommit;
+          const prevKeys = Object.keys(prevFiles);
+          const nextKeys = Object.keys(snapshotFiles);
+          const sameFiles =
+            prevKeys.length === nextKeys.length &&
+            nextKeys.every((k) => prevFiles[k] === snapshotFiles[k]);
+          if (prevCommit === nextCommit && sameFiles) {
+            return;
+          }
+          if (resolvedCommit) m.commit = resolvedCommit;
+          m.files = snapshotFiles;
+        } else {
+          m.files = m.files ?? Object.create(null);
+          let changed = false;
+          if (renamedFrom && renamedFrom in m.files) {
+            delete m.files[renamedFrom];
+            changed = true;
+          }
+          if (removed) {
+            if (rel in m.files) {
+              delete m.files[rel];
+              changed = true;
+            }
+          } else {
+            if (resolvedCommit && m.commit !== resolvedCommit) {
+              m.commit = resolvedCommit;
+              changed = true;
+            }
+            if (m.files[rel] !== upHash) {
+              m.files[rel] = upHash;
+              changed = true;
+            }
+          }
+          if (!changed) return;
+        }
+        writeManifest(cwd, currentManifest);
+      });
+    };
+
+    const performCaseRename = (oldRel, newRel) => {
+      const oldDst = assertSafeSubpath(dstRoot, oldRel, "destination file");
+      const newDst = assertSafeSubpath(dstRoot, newRel, "destination file");
+      assertNoSymlinkSegments(cwd, oldDst, "destination file");
+      assertNoSymlinkSegments(cwd, newDst, "destination file");
+      // On case-sensitive FS, never overwrite a pre-existing distinct file/dir at `newRel`!
+      if (exactPathExists(dstRoot, newRel)) {
+        const skipKey = `case-collision:${oldRel}->${newRel}`;
+        if (lastSkippedKey.get(newRel) !== skipKey) {
+          lastSkippedKey.set(newRel, skipKey);
+          onEvent({ type: "skipped-dirty", mount: name, file: newRel });
+        }
+        return false;
+      }
+      if (exactPathExists(dstRoot, oldRel) && fs.lstatSync(oldDst).isFile()) {
+        // Stage tmpDst directly inside dstRoot so old empty parent dirs (e.g. Components/)
+        // can be removed BEFORE creating new parent dirs (e.g. components/) on APFS/NTFS.
+        const tmpDst = path.join(
+          dstRoot,
+          `.graft-case-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+        );
+        fs.renameSync(oldDst, tmpDst);
+        removeEmptyParents(path.dirname(oldDst), dstRoot);
+        fs.mkdirSync(path.dirname(newDst), { recursive: true });
+        fs.renameSync(tmpDst, newDst);
+      }
+      // If an untracked local file kept the old-cased parent dir alive on APFS/NTFS, don't spin forever!
+      if (!exactPathExists(dstRoot, newRel)) {
+        const skipKey = `case-dir-blocked:${oldRel}->${newRel}`;
+        if (lastSkippedKey.get(newRel) !== skipKey) {
+          lastSkippedKey.set(newRel, skipKey);
+          onEvent({ type: "skipped-dirty", mount: name, file: newRel });
+        }
+        return false;
+      }
+      if (knownHashes.has(oldRel)) {
+        const h = knownHashes.get(oldRel);
+        knownHashes.delete(oldRel);
+        knownHashes.set(newRel, h);
+      }
+      lastSkippedKey.delete(oldRel);
+      lastSkippedKey.delete(newRel);
+      const commit = getHeadCommit(srcRepoDir) || "local";
+      const upBuf = fs.readFileSync(assertSafeSubpath(srcRoot, newRel, "source file"));
+      const upHash = hashCanonicalBuffer(upBuf, newRel, { stripHeader });
+      persistManifestIfRequested(newRel, upHash, commit, { renamedFrom: oldRel });
+      onEvent({ type: "synced", mount: name, file: newRel });
+      return true;
     };
 
     const syncOne = (relRaw) => {
       const rel = relRaw.replace(/\\/g, "/");
       if (!matchesPatterns(rel, mount.include, mount.exclude)) return;
 
-      const srcPath = path.join(srcRoot, rel);
-      const dstPath = path.join(dstRoot, rel);
+      const srcPath = assertSafeSubpath(srcRoot, rel, "source file");
+      const dstPath = assertSafeSubpath(dstRoot, rel, "destination file");
+      assertNoSymlinkSegments(srcRepoDir, srcPath, "source file");
+      assertNoSymlinkSegments(cwd, dstPath, "destination file");
 
-      if (!fs.existsSync(srcPath)) {
-        if (fs.existsSync(dstPath)) {
-          const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel);
+      if (!exactPathExists(srcRoot, rel)) {
+        // Check if `rel` was case-only renamed upstream to another regular file (e.g. `Foo.ts` -> `foo.ts`)
+        const newCaseRel = findCaseInsensitiveMatch(srcRoot, rel);
+        if (newCaseRel && matchesPatterns(newCaseRel, mount.include, mount.exclude)) {
+          let newCaseStat = null;
+          try {
+            newCaseStat = fs.lstatSync(assertSafeSubpath(srcRoot, newCaseRel, "source file"));
+          } catch {}
+          if (newCaseStat && !newCaseStat.isSymbolicLink() && newCaseStat.isFile()) {
+            if (exactPathExists(dstRoot, rel)) {
+              performCaseRename(rel, newCaseRel);
+            }
+            return;
+          }
+        }
+
+        if (exactPathExists(dstRoot, rel)) {
+          let dstStat;
+          try {
+            dstStat = fs.lstatSync(dstPath);
+          } catch {
+            return;
+          }
+          if (!dstStat.isFile()) return;
+          const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel, { stripHeader });
           const expectedHash = knownHashes.get(rel);
           if (localHash === expectedHash || force) {
             fs.unlinkSync(dstPath);
             removeEmptyParents(path.dirname(dstPath), dstRoot);
             knownHashes.delete(rel);
-            persistManifestIfRequested(rel, null, null, true);
+            lastSkippedKey.delete(rel);
+            persistManifestIfRequested(rel, null, null, { removed: true });
             onEvent({ type: "removed", mount: name, file: rel });
           } else {
             const skipKey = `deleted:${localHash}`;
@@ -104,8 +336,29 @@ export function watchMounts(
               onEvent({ type: "skipped-dirty", mount: name, file: rel });
             }
           }
+        } else {
+          const wasSkipped = lastSkippedKey.delete(rel);
+          knownHashes.delete(rel);
+          if (wasSkipped && updateManifest) {
+            persistManifestIfRequested(rel, null, null, { removed: true });
+          }
         }
         return;
+      }
+
+      // If destination currently holds a differently-cased regular file (`Foo.ts` when upstream now has `foo.ts`), rename it first!
+      if (!exactPathExists(dstRoot, rel)) {
+        const oldCaseRel = findCaseInsensitiveMatch(dstRoot, rel);
+        if (oldCaseRel && !exactPathExists(srcRoot, oldCaseRel)) {
+          let oldCaseStat = null;
+          try {
+            oldCaseStat = fs.lstatSync(assertSafeSubpath(dstRoot, oldCaseRel, "destination file"));
+          } catch {}
+          if (oldCaseStat && !oldCaseStat.isSymbolicLink() && oldCaseStat.isFile()) {
+            const renamed = performCaseRename(oldCaseRel, rel);
+            if (!renamed) return;
+          }
+        }
       }
 
       let stat;
@@ -122,22 +375,135 @@ export function watchMounts(
       } catch {
         return;
       }
-      const upHash = hashCanonicalBuffer(upBuf, rel);
+      const upHash = hashCanonicalBuffer(upBuf, rel, { stripHeader });
 
-      if (fs.existsSync(dstPath)) {
-        const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel);
-        if (localHash === upHash) {
-          knownHashes.set(rel, upHash);
-          return;
-        }
-        const expectedHash = knownHashes.get(rel);
-        if (expectedHash && localHash !== expectedHash && !force) {
-          const skipKey = `${upHash}:${localHash}`;
+      // Handle File -> Dir replacement (including case-changed `Foo` -> `foo/bar.ts`):
+      // resolve exact on-disk casing so knownHashes matches cleanly!
+      const blockingFile = findBlockingFileAncestor(dstRoot, dstPath);
+      if (blockingFile) {
+        const rawBlockRel = path.relative(dstRoot, blockingFile).replace(/\\/g, "/");
+        const blockRel = exactPathExists(dstRoot, rawBlockRel)
+          ? rawBlockRel
+          : findCaseInsensitiveMatch(dstRoot, rawBlockRel) || rawBlockRel;
+        const exactBlockingPath = assertSafeSubpath(dstRoot, blockRel, "destination file");
+        const blockHash = hashCanonicalBuffer(fs.readFileSync(exactBlockingPath), blockRel, { stripHeader });
+        const expectedBlock = knownHashes.get(blockRel);
+        if (force || (expectedBlock && blockHash === expectedBlock)) {
+          fs.unlinkSync(exactBlockingPath);
+          knownHashes.delete(blockRel);
+          lastSkippedKey.delete(blockRel);
+          persistManifestIfRequested(blockRel, null, null, { removed: true });
+          onEvent({ type: "removed", mount: name, file: blockRel });
+        } else {
+          const skipKey = `file-ancestor:${blockHash}`;
           if (lastSkippedKey.get(rel) !== skipKey) {
             lastSkippedKey.set(rel, skipKey);
             onEvent({ type: "skipped-dirty", mount: name, file: rel });
           }
           return;
+        }
+      }
+
+      let actualDstRel = null;
+      if (exactPathExists(dstRoot, rel)) {
+        actualDstRel = rel;
+      } else {
+        const caseCandidate = findCaseInsensitiveMatch(dstRoot, rel);
+        // Never treat a live upstream path (`Foo/` still exists in `srcRoot` on case-sensitive Linux) as a Dir->File swap target!
+        if (caseCandidate && !exactPathExists(srcRoot, caseCandidate)) {
+          actualDstRel = caseCandidate;
+        }
+      }
+      const actualDstPath = actualDstRel ? assertSafeSubpath(dstRoot, actualDstRel, "destination file") : dstPath;
+      if (actualDstRel) {
+        let dstStat;
+        try {
+          dstStat = fs.lstatSync(actualDstPath);
+        } catch {
+          dstStat = null;
+        }
+        if (dstStat?.isDirectory()) {
+          // Handle Dir -> File swap cleanly (including case-changed `Foo/` -> `foo`) in BOTH `fs` and `--poll` modes:
+          // if every file inside `actualDstPath` is a clean tracked file whose upstream counterpart is gone, clear it!
+          const insideFiles = walkFilteredFiles(actualDstPath);
+          let canReplaceDir = force || fs.readdirSync(actualDstPath).length === 0;
+          if (!canReplaceDir && insideFiles.length > 0) {
+            let allCleanTracked = true;
+            // Also verify no untracked hidden/excluded files exist inside actualDstPath
+            const allEntriesCount = (function countAllFiles(d) {
+              let n = 0;
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                if (e.isSymbolicLink()) return -1;
+                const full = path.join(d, e.name);
+                if (e.isDirectory()) {
+                  const sub = countAllFiles(full);
+                  if (sub < 0) return -1;
+                  n += sub;
+                } else {
+                  n += 1;
+                }
+              }
+              return n;
+            })(actualDstPath);
+            if (allEntriesCount !== insideFiles.length) {
+              allCleanTracked = false;
+            } else {
+              for (const subRel of insideFiles) {
+                const fullRel = `${actualDstRel}/${subRel}`;
+                const expectedSub = knownHashes.get(fullRel);
+                const actualSubHash = hashCanonicalBuffer(
+                  fs.readFileSync(path.join(actualDstPath, subRel)),
+                  fullRel,
+                  { stripHeader },
+                );
+                if (!expectedSub || actualSubHash !== expectedSub) {
+                  allCleanTracked = false;
+                  break;
+                }
+              }
+            }
+            if (allCleanTracked) {
+              for (const subRel of insideFiles) {
+                const fullRel = `${actualDstRel}/${subRel}`;
+                knownHashes.delete(fullRel);
+                lastSkippedKey.delete(fullRel);
+                persistManifestIfRequested(fullRel, null, null, { removed: true });
+                onEvent({ type: "removed", mount: name, file: fullRel });
+              }
+              canReplaceDir = true;
+            }
+          }
+          if (canReplaceDir) {
+            fs.rmSync(actualDstPath, { recursive: true, force: true });
+          } else {
+            const skipKey = `dir-conflict:${upHash}`;
+            if (lastSkippedKey.get(rel) !== skipKey) {
+              lastSkippedKey.set(rel, skipKey);
+              onEvent({ type: "skipped-dirty", mount: name, file: rel });
+            }
+            return;
+          }
+        } else if (dstStat?.isFile() && actualDstRel === rel) {
+          const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel, { stripHeader });
+          if (localHash === upHash) {
+            const wasSkipped = lastSkippedKey.delete(rel);
+            const prevKnown = knownHashes.get(rel);
+            knownHashes.set(rel, upHash);
+            if (updateManifest && (wasSkipped || prevKnown !== upHash)) {
+              const headCommit = getHeadCommit(srcRepoDir) || "local";
+              persistManifestIfRequested(rel, upHash, headCommit);
+            }
+            return;
+          }
+          const expectedHash = knownHashes.get(rel);
+          if ((!expectedHash || localHash !== expectedHash) && !force) {
+            const skipKey = `${upHash}:${localHash}`;
+            if (lastSkippedKey.get(rel) !== skipKey) {
+              lastSkippedKey.set(rel, skipKey);
+              onEvent({ type: "skipped-dirty", mount: name, file: rel });
+            }
+            return;
+          }
         }
       }
 
@@ -159,43 +525,156 @@ export function watchMounts(
 
       writeFileAtomic(dstPath, outBuf, { mode: stat.mode });
       knownHashes.set(rel, upHash);
-      persistManifestIfRequested(rel, upHash, commit, false);
+      lastErrorKey.delete(rel);
+      persistManifestIfRequested(rel, upHash, commit);
       onEvent({ type: "synced", mount: name, file: rel });
     };
 
     const mode = pollIntervalMs > 0 ? "poll" : "fs";
-    if (pollIntervalMs > 0) {
-      let lastSeenFiles = new Set(walkFilteredFiles(srcRoot, mount));
-      const iv = setInterval(() => {
-        try {
-          const currentFiles = walkFilteredFiles(srcRoot, mount);
-          const currentSet = new Set(currentFiles);
-          for (const rel of currentFiles) {
-            syncOne(rel);
+    let lastSeenFiles = new Set(walkFilteredFiles(srcRoot, mount));
+    let sourceMissing = false;
+
+    const runSyncPass = () => {
+      try {
+        if (!fs.existsSync(srcRoot)) {
+          if (!sourceMissing) {
+            sourceMissing = true;
+            onEvent({ type: "source-missing", mount: name, srcRoot });
           }
-          for (const oldRel of lastSeenFiles) {
-            if (!currentSet.has(oldRel)) syncOne(oldRel);
-          }
-          lastSeenFiles = currentSet;
-        } catch (err) {
-          onEvent({ type: "error", mount: name, file: "*", error: err });
+          return;
         }
-      }, pollIntervalMs);
+        if (sourceMissing) {
+          sourceMissing = false;
+          onEvent({ type: "source-restored", mount: name, srcRoot });
+        }
+        const currentFiles = walkFilteredFiles(srcRoot, mount);
+        const currentSet = new Set(currentFiles);
+        const currentLowerMap = new Map();
+        for (const rel of currentFiles) {
+          const lower = rel.toLowerCase();
+          if (!currentLowerMap.has(lower)) currentLowerMap.set(lower, rel);
+        }
+
+        let tickNeedsManifestCheck = false;
+
+        // Reconcile any previously skipped deletions that the user has now resolved locally!
+        for (const skippedRel of [...lastSkippedKey.keys()]) {
+          if (!currentSet.has(skippedRel) && !exactPathExists(dstRoot, skippedRel)) {
+            lastSkippedKey.delete(skippedRel);
+            knownHashes.delete(skippedRel);
+            tickNeedsManifestCheck = true;
+          }
+        }
+
+        // Batch two-phase case-only renames FIRST across BOTH `lastSeenFiles` and existing `dstRoot` files
+        // so multi-file directory case renames (`Components/*` -> `components/*`) work even if renamed before watch started!
+        const dstExistingFiles = fs.existsSync(dstRoot) ? walkFilteredFiles(dstRoot, mount) : [];
+        const candidateOldFiles = new Set([...lastSeenFiles, ...dstExistingFiles]);
+        const batchCaseOldSet = new Set();
+        const stagedBatchRenames = [];
+        for (const oldRel of candidateOldFiles) {
+          if (currentSet.has(oldRel)) continue;
+          const newRel = currentLowerMap.get(oldRel.toLowerCase());
+          if (!newRel || newRel === oldRel || exactPathExists(dstRoot, newRel)) continue;
+          // If a previous attempt was already blocked by an untracked sibling file, avoid infinite rename spam!
+          const blockedKey = `case-dir-blocked:${oldRel}->${newRel}`;
+          if (lastSkippedKey.get(newRel) === blockedKey) {
+            batchCaseOldSet.add(oldRel);
+            continue;
+          }
+          const oldDst = assertSafeSubpath(dstRoot, oldRel, "destination file");
+          const newDst = assertSafeSubpath(dstRoot, newRel, "destination file");
+          assertNoSymlinkSegments(cwd, oldDst, "destination file");
+          assertNoSymlinkSegments(cwd, newDst, "destination file");
+          if (exactPathExists(dstRoot, oldRel)) {
+            let oldStat = null;
+            try {
+              oldStat = fs.lstatSync(oldDst);
+            } catch {}
+            if (oldStat && !oldStat.isSymbolicLink() && oldStat.isFile()) {
+              const tmpDst = path.join(
+                dstRoot,
+                `.graft-case-${process.pid}-${Date.now()}-${stagedBatchRenames.length}-${Math.random().toString(16).slice(2, 8)}`,
+              );
+              fs.renameSync(oldDst, tmpDst);
+              batchCaseOldSet.add(oldRel);
+              stagedBatchRenames.push({ oldRel, newRel, oldDst, newDst, tmpDst });
+            }
+          }
+        }
+
+        // Process remaining true deletions BEFORE restoring batch case renames so deleted siblings empty old dirs too!
+        for (const oldRel of lastSeenFiles) {
+          if (!currentSet.has(oldRel) && !batchCaseOldSet.has(oldRel)) {
+            try {
+              syncOne(oldRel);
+            } catch (err) {
+              reportErrorOnce(oldRel, err);
+            }
+          }
+        }
+
+        // Finish batch two-phase case renames
+        if (stagedBatchRenames.length > 0) {
+          for (const item of stagedBatchRenames) {
+            removeEmptyParents(path.dirname(item.oldDst), dstRoot);
+          }
+          for (const item of stagedBatchRenames) {
+            fs.mkdirSync(path.dirname(item.newDst), { recursive: true });
+            fs.renameSync(item.tmpDst, item.newDst);
+            if (!exactPathExists(dstRoot, item.newRel)) {
+              const skipKey = `case-dir-blocked:${item.oldRel}->${item.newRel}`;
+              if (lastSkippedKey.get(item.newRel) !== skipKey) {
+                lastSkippedKey.set(item.newRel, skipKey);
+                onEvent({ type: "skipped-dirty", mount: name, file: item.newRel });
+              }
+              continue;
+            }
+            if (knownHashes.has(item.oldRel)) {
+              const h = knownHashes.get(item.oldRel);
+              knownHashes.delete(item.oldRel);
+              knownHashes.set(item.newRel, h);
+            }
+            lastSkippedKey.delete(item.oldRel);
+            lastSkippedKey.delete(item.newRel);
+            onEvent({ type: "synced", mount: name, file: item.newRel });
+            tickNeedsManifestCheck = true;
+          }
+        }
+
+        for (const rel of currentFiles) {
+          if (lastSkippedKey.get(rel)?.startsWith("case-dir-blocked:")) continue;
+          try {
+            syncOne(rel);
+          } catch (err) {
+            reportErrorOnce(rel, err);
+          }
+        }
+        lastSeenFiles = currentSet;
+
+        // Flush deferred manifest updates once per tick (handles resolved deletions, batch renames, empty mounts, and post-commit recovery!)
+        if (updateManifest && (tickNeedsManifestCheck || warnedDirtyManifest)) {
+          const commit = getHeadCommit(srcRepoDir) || "local";
+          persistManifestIfRequested("", null, commit, { removed: true });
+        }
+      } catch (err) {
+        reportErrorOnce("*", err);
+      }
+    };
+
+    if (pollIntervalMs > 0) {
+      const iv = setInterval(runSyncPass, pollIntervalMs);
       intervals.push(iv);
     } else {
       const watcher = fs.watch(srcRoot, { recursive: true }, (_eventType, filename) => {
         if (!filename) return;
-        const key = `${name}:${filename}`;
-        if (timers.has(key)) clearTimeout(timers.get(key));
+        const passKey = `${name}:*`;
+        if (timers.has(passKey)) clearTimeout(timers.get(passKey));
         timers.set(
-          key,
+          passKey,
           setTimeout(() => {
-            timers.delete(key);
-            try {
-              syncOne(String(filename));
-            } catch (err) {
-              onEvent({ type: "error", mount: name, file: String(filename), error: err });
-            }
+            timers.delete(passKey);
+            runSyncPass();
           }, 50),
         );
       });

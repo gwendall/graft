@@ -3,6 +3,7 @@ import path from "node:path";
 
 const MARKER_PREFIX = "@graft-source ";
 const HINT_PREFIX = "Synced by graft. Edit upstream or run `graft push` to send local fixes upstream.";
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 const LINE_COMMENT_EXTS = new Set([
   ".ts", ".tsx", ".mts", ".cts",
@@ -38,24 +39,110 @@ export function commentStyleForFile(relPath) {
   return null;
 }
 
+/**
+ * Returns true for binary files OR non-UTF-8 text encodings (e.g. Latin-1 / Shift-JIS)
+ * so graft never silently corrupts non-UTF-8 bytes into U+FFFD replacement characters.
+ */
 export function isBinaryBuffer(buf) {
   const sampleLen = Math.min(buf.length, 4096);
   for (let i = 0; i < sampleLen; i++) {
     if (buf[i] === 0) return true;
   }
-  return false;
+  try {
+    UTF8_DECODER.decode(buf);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
-function isProtectedPrologueLine(line, style) {
-  const trimmed = line.trimStart();
-  if (trimmed.startsWith("#!")) return true;
-  if (style === "html" && (/^<\?xml\b/i.test(trimmed) || /^<!doctype\b/i.test(trimmed))) {
-    return true;
+/**
+ * Splits off leading lines that MUST remain above any provenance comment to avoid breaking
+ * parsers/runtimes:
+ * - Shebangs (`#!`)
+ * - Python PEP 263 encoding cookies (`# -*- coding: ... -*-`) in lines 1-2
+ * - Markdown/MDX YAML frontmatter (`--- ... ---`)
+ * - XML/HTML declarations (`<?xml ...?>`, `<!DOCTYPE ...>`)
+ * - CSS `@charset`
+ * - JS/TS directive prologues (`'use client'`, `'use server'`, `'use strict'`),
+ *   triple-slash references (`/// <reference ... />`), `@ts-nocheck`/`@ts-check`,
+ *   leading `/* eslint-disable * /`, and leading pragma docblocks (`/** @jest-environment / @jsx... * /`)
+ */
+function splitProtectedPrologue(lines, style, relPath) {
+  const ext = path.extname(relPath || "").toLowerCase();
+  let i = 0;
+
+  // 1. Markdown / MDX YAML frontmatter at top of file (column-0 delimiters, not horizontal rules)
+  if ((ext === ".md" || ext === ".mdx") && /^---[ \t]*$/.test(lines[0] ?? "")) {
+    for (let j = 1; j < lines.length; j++) {
+      if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[j])) {
+        const inner = lines.slice(1, j);
+        const nonEmpty = inner.filter((l) => l.trim().length > 0);
+        const isValidFrontmatter =
+          nonEmpty.length === 0 ||
+          (nonEmpty.some((l) => /^[A-Za-z0-9_.-]+\s*:/.test(l)) && !/^#{1,6}\s/.test(nonEmpty[0].trimStart()));
+        if (isValidFrontmatter) {
+          return { prologue: lines.slice(0, j + 1), restIndex: j + 1 };
+        }
+        break;
+      }
+    }
   }
-  if (style === "block" && /^@charset\b/i.test(trimmed)) {
-    return true;
+
+  // 2. Shebang on line 1 (all languages)
+  if (lines[i]?.trimStart().startsWith("#!")) {
+    i += 1;
   }
-  return false;
+
+  // 3. Python PEP 263 coding declaration (must stay within lines 1-2)
+  if (ext === ".py" && i <= 1 && lines[i] && /^#.*coding[:=]\s*[-\w.]+/.test(lines[i].trimStart())) {
+    i += 1;
+  }
+
+  // 4. XML / HTML / CSS / JS-TS prologues
+  while (i < lines.length) {
+    const trimmed = lines[i].trimStart();
+    if (style === "html" && (/^<\?xml\b/i.test(trimmed) || /^<!doctype\b/i.test(trimmed))) {
+      i += 1;
+      continue;
+    }
+    if (style === "block" && /^@charset\b/i.test(trimmed)) {
+      i += 1;
+      continue;
+    }
+    if (style === "line") {
+      // Never swallow an existing graft marker as prologue!
+      if (trimmed.startsWith(`// ${MARKER_PREFIX}`)) break;
+      if (
+        /^['"]use (?:client|server|strict)['"]\s*;?$/.test(trimmed) ||
+        /^\/\/\/\s*<reference\b/.test(trimmed) ||
+        /^\/\/\s*@ts-(?:nocheck|check)\b/.test(trimmed) ||
+        /^\/\*\s*eslint-disable\b.*\*\/$/.test(trimmed)
+      ) {
+        i += 1;
+        continue;
+      }
+      // Multi-line leading docblock pragma (e.g. /** @jest-environment jsdom */ or /** @jsxImportSource ... */)
+      if (/^\/\*\*/.test(trimmed)) {
+        let end = i;
+        let hasPragma = false;
+        while (end < lines.length) {
+          if (/@(?:jest-environment|jsxImportSource|jsx|jsxFrag|jsxRuntime|flow)\b/.test(lines[end])) {
+            hasPragma = true;
+          }
+          if (lines[end].includes("*/")) break;
+          end += 1;
+        }
+        if (hasPragma && end < lines.length) {
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    break;
+  }
+
+  return { prologue: lines.slice(0, i), restIndex: i };
 }
 
 function isMarkerLine(line, style) {
@@ -77,7 +164,6 @@ function detectEol(text) {
 /**
  * Strips any leading graft provenance header from a text file so hashes,
  * 3-way merges, and upstream pushes always operate on canonical source text.
- * Preserves BOM, shebangs, <?xml ...?>, <!DOCTYPE ...>, @charset, and original EOL.
  */
 export function stripProvenanceHeader(text, relPath) {
   const style = commentStyleForFile(relPath);
@@ -88,17 +174,11 @@ export function stripProvenanceHeader(text, relPath) {
   const eol = detectEol(body);
   const lines = body.split(/\r?\n/);
 
-  let start = 0;
-  const prologue = [];
-  while (start < lines.length && isProtectedPrologueLine(lines[start], style)) {
-    prologue.push(lines[start]);
-    start += 1;
-  }
-
-  const first = lines[start] ?? "";
+  const { prologue, restIndex } = splitProtectedPrologue(lines, style, relPath);
+  const first = lines[restIndex] ?? "";
   if (!isMarkerLine(first, style)) return text;
 
-  let next = start + 1;
+  let next = restIndex + 1;
   const second = lines[next] ?? "";
   if (second.includes("Synced by graft.")) {
     next += 1;
@@ -109,9 +189,8 @@ export function stripProvenanceHeader(text, relPath) {
 }
 
 /**
- * Prepends a 2-line AI-agent and human readable provenance header.
- * Never touches empty files, binary files, or JSON files.
- * Keeps BOM, shebangs, <?xml ...?>, <!DOCTYPE ...>, and @charset on line 1.
+ * Prepends a 2-line AI-agent and human readable provenance header after any protected prologue.
+ * Never touches empty files, binary/non-UTF-8 files, or JSON files.
  */
 export function stampProvenanceHeader(text, relPath, meta) {
   const style = commentStyleForFile(relPath);
@@ -126,13 +205,7 @@ export function stampProvenanceHeader(text, relPath, meta) {
 
   const eol = detectEol(body);
   const lines = body.split(/\r?\n/);
-
-  let start = 0;
-  const prologue = [];
-  while (start < lines.length && isProtectedPrologueLine(lines[start], style)) {
-    prologue.push(lines[start]);
-    start += 1;
-  }
+  const { prologue, restIndex } = splitProtectedPrologue(lines, style, relPath);
 
   const shortSha = (meta.commit || "local").slice(0, 10);
   const sourceRef = `${meta.repo}:${meta.sourceRelPath}@${shortSha}`;
@@ -150,21 +223,22 @@ export function stampProvenanceHeader(text, relPath, meta) {
     headerLines = [`<!-- ${MARKER_PREFIX}${sourceRef} -->`, `<!-- ${HINT_PREFIX} -->`];
   }
 
-  const rebuilt = [...prologue, ...headerLines, ...lines.slice(start)].join(eol);
+  const rebuilt = [...prologue, ...headerLines, ...lines.slice(restIndex)].join(eol);
   return hasBom ? `\uFEFF${rebuilt}` : rebuilt;
 }
 
 /**
  * Computes a deterministic cross-platform SHA-256 hash of a file's canonical content.
- * For text files: strips provenance header AND normalizes CRLF -> LF so Windows and
- * macOS/Linux always agree on identical source content.
+ * For valid UTF-8 text files: strips provenance header (unless `stripHeader: false`) AND normalizes CRLF -> LF.
+ * For binary or non-UTF-8 files: hashes raw bytes untouched.
  */
-export function hashCanonicalBuffer(buf, relPath) {
+export function hashCanonicalBuffer(buf, relPath, { stripHeader = true } = {}) {
   const hash = createHash("sha256");
   if (isBinaryBuffer(buf)) {
     hash.update(buf);
   } else {
-    const clean = stripProvenanceHeader(buf.toString("utf8"), relPath).replace(/\r\n/g, "\n");
+    const raw = buf.toString("utf8");
+    const clean = (stripHeader ? stripProvenanceHeader(raw, relPath) : raw).replace(/\r\n/g, "\n");
     hash.update(clean, "utf8");
   }
   return `sha256:${hash.digest("hex")}`;

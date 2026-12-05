@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import path from "node:path";
 import {
   addMount,
   checkMounts,
@@ -23,7 +24,7 @@ Usage:
   graft add <name> --repo <owner/repo> --from <path> --to <path> [--local <dir>] [--ref <branch|tag|sha>] [--include <glob>] [--exclude <glob>] [--no-header] [--from-local] [--save-local] [--force]
   graft remove <name> [--delete-files]
   graft pull [name] [--force] [--no-fetch] [--from-local] [--local <dir>]
-  graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--dry-run] [--local <dir>]
+  graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--dry-run] [--force] [--local <dir>]
   graft watch [name] [--force] [--poll [ms]] [--update-manifest] [--local <dir>]
   graft check [name] [--json] [--fetch] [--from-local] [--local <dir>]
   graft status [name] [--json] [--fetch] [--from-local] [--local <dir>]
@@ -64,6 +65,8 @@ const BOOLEAN_FLAGS = new Set([
   "delete-files",
 ]);
 
+const REPEATABLE_VALUE_FLAGS = new Set(["include", "exclude"]);
+
 const VALUE_FLAGS = new Set([
   "cwd",
   "repo",
@@ -82,8 +85,8 @@ const COMMAND_ALLOWED_FLAGS = {
   remove: new Set(["cwd", "delete-files", "help"]),
   rm: new Set(["cwd", "delete-files", "help"]),
   pull: new Set(["cwd", "force", "no-fetch", "from-local", "local", "help"]),
-  push: new Set(["cwd", "branch", "commit", "remote", "dry-run", "local", "help"]),
-  upstream: new Set(["cwd", "branch", "commit", "remote", "dry-run", "local", "help"]),
+  push: new Set(["cwd", "branch", "commit", "remote", "dry-run", "force", "local", "help"]),
+  upstream: new Set(["cwd", "branch", "commit", "remote", "dry-run", "force", "local", "help"]),
   watch: new Set(["cwd", "force", "poll", "update-manifest", "local", "help"]),
   check: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
   status: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
@@ -111,12 +114,31 @@ function parseFlags(argv) {
       if (eq !== -1) {
         const key = arg.slice(2, eq);
         const val = arg.slice(eq + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          if (flags[key] !== undefined) {
+            throw new Error(`Option --${key} cannot be specified more than once.`);
+          }
+          const lower = val.toLowerCase();
+          if (lower === "true" || lower === "1") {
+            flags[key] = true;
+          } else if (lower === "false" || lower === "0") {
+            flags[key] = false;
+          } else {
+            throw new Error(`Option --${key} is a boolean flag (expected true or false, got "${val}").`);
+          }
+          continue;
+        }
         if (VALUE_FLAGS.has(key) && val.length === 0) {
           throw new Error(`Option --${key} requires a non-empty value.`);
         }
-        flags[key] = flags[key] !== undefined
-          ? (Array.isArray(flags[key]) ? [...flags[key], val] : [flags[key], val])
-          : val;
+        if (flags[key] !== undefined) {
+          if (!REPEATABLE_VALUE_FLAGS.has(key)) {
+            throw new Error(`Option --${key} cannot be specified more than once.`);
+          }
+          flags[key] = Array.isArray(flags[key]) ? [...flags[key], val] : [flags[key], val];
+        } else {
+          flags[key] = val;
+        }
         continue;
       }
       const key = arg.slice(2);
@@ -129,9 +151,14 @@ function parseFlags(argv) {
         if (next === undefined || next.startsWith("--")) {
           throw new Error(`Option --${key} requires a value.`);
         }
-        flags[key] = flags[key] !== undefined
-          ? (Array.isArray(flags[key]) ? [...flags[key], next] : [flags[key], next])
-          : next;
+        if (flags[key] !== undefined) {
+          if (!REPEATABLE_VALUE_FLAGS.has(key)) {
+            throw new Error(`Option --${key} cannot be specified more than once.`);
+          }
+          flags[key] = Array.isArray(flags[key]) ? [...flags[key], next] : [flags[key], next];
+        } else {
+          flags[key] = next;
+        }
         i += 1;
         continue;
       }
@@ -170,12 +197,8 @@ function toArray(val) {
 }
 
 function resolveCommandRoot(flags, { preferGitRoot = false } = {}) {
-  if (flags.cwd) {
-    const dir = String(flags.cwd);
-    const { hasManifest } = findProjectRoot(dir);
-    return { cwd: dir, hasManifest };
-  }
-  const { root, hasManifest } = findProjectRoot(process.cwd(), { preferGitRoot });
+  const startDir = flags.cwd ? path.resolve(String(flags.cwd)) : process.cwd();
+  const { root, hasManifest } = findProjectRoot(startDir, { preferGitRoot });
   return { cwd: root, hasManifest };
 }
 
@@ -193,7 +216,8 @@ function main() {
   }
 
   validateCommandFlags(cmd, flags);
-  const localOverride = typeof flags.local === "string" ? flags.local : null;
+  const invokeCwd = flags.cwd ? path.resolve(String(flags.cwd)) : process.cwd();
+  const localOverride = typeof flags.local === "string" ? path.resolve(invokeCwd, flags.local) : null;
 
   if (cmd === "add") {
     const { cwd } = resolveCommandRoot(flags, { preferGitRoot: true });
@@ -222,6 +246,9 @@ function main() {
   if (cmd === "remove" || cmd === "rm") {
     const { cwd } = resolveCommandRoot(flags);
     const name = positional[1];
+    if (!name) {
+      throw new Error("Missing mount name. Usage: `graft remove <name> [--delete-files]`");
+    }
     const res = removeMount(cwd, name, { deleteFiles: Boolean(flags["delete-files"]) });
     console.log(
       `graft remove ${res.name}: unregistered from graft.json${res.deletedFiles ? ` (${res.deletedFiles} files deleted)` : " (files kept in repo)"}`,
@@ -232,7 +259,11 @@ function main() {
   if (cmd === "link") {
     const { cwd } = resolveCommandRoot(flags);
     const target = positional[1];
-    const localPath = positional[2];
+    const rawLocal = positional[2];
+    if (!target || !rawLocal) {
+      throw new Error("Missing arguments. Usage: `graft link <repo-or-mount> <local-path> [--project]`");
+    }
+    const localPath = path.resolve(invokeCwd, rawLocal);
     const res = linkRepo(target, localPath, { cwd, projectLocal: Boolean(flags.project) });
     console.log(`graft link [${res.scope}]: ${res.key} -> ${res.path}`);
     if (res.warning) console.warn(`  WARN: ${res.warning}`);
@@ -242,6 +273,9 @@ function main() {
   if (cmd === "unlink") {
     const { cwd } = resolveCommandRoot(flags);
     const target = positional[1];
+    if (!target) {
+      throw new Error("Missing argument. Usage: `graft unlink <repo-or-mount> [--project]`");
+    }
     const res = unlinkRepo(target, { cwd, projectLocal: Boolean(flags.project) });
     console.log(`graft unlink [${res.scope}]: ${res.key} (${res.removed ? "removed" : "not found"})`);
     return;
@@ -288,6 +322,7 @@ function main() {
         `graft pull ${r.name} @ ${r.commit.slice(0, 10)} (${r.resolvedVia}): updated=${r.updated.length} merged=${r.merged.length} conflicts=${r.conflicts.length} keptLocal=${r.keptLocal.length} removed=${r.removed.length}`,
       );
       if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
+      if (r.keptLocal.length > 0) console.log(`  kept local: ${r.keptLocal.join(", ")}`);
       for (const c of r.conflicts) {
         console.error(`  CONFLICT: ${c}`);
       }
@@ -308,6 +343,7 @@ function main() {
       commitMessage: typeof flags.commit === "string" ? flags.commit : null,
       dryRun: Boolean(flags["dry-run"]),
       remote: Boolean(flags.remote),
+      force: Boolean(flags.force),
       localOverride,
     });
     for (const r of results) {
@@ -399,8 +435,27 @@ function main() {
   if (cmd === "watch") {
     const { cwd } = resolveCommandRoot(flags);
     const name = positional[1] ?? null;
-    const pollIntervalMs =
-      flags.poll === true ? 350 : typeof flags.poll === "string" ? Math.max(50, Number(flags.poll) || 350) : 0;
+    let pollIntervalMs = 0;
+    if (flags.poll === true) {
+      pollIntervalMs = 350;
+    } else if (flags.poll === false || flags.poll === undefined) {
+      pollIntervalMs = 0;
+    } else if (typeof flags.poll === "string") {
+      const lower = flags.poll.trim().toLowerCase();
+      if (lower === "") {
+        throw new Error(`Invalid --poll value "" (expected milliseconds >= 0, or true/false).`);
+      } else if (lower === "false") {
+        pollIntervalMs = 0;
+      } else if (lower === "true") {
+        pollIntervalMs = 350;
+      } else {
+        const parsed = Number(lower);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          throw new Error(`Invalid --poll value "${flags.poll}" (expected milliseconds >= 0, or true/false).`);
+        }
+        pollIntervalMs = parsed === 0 ? 0 : Math.max(50, parsed);
+      }
+    }
     const handle = watchMounts(cwd, {
       mountName: name,
       force: Boolean(flags.force),
@@ -416,8 +471,15 @@ function main() {
           console.log(`  removed [${ev.mount}] ${ev.file}`);
         } else if (ev.type === "skipped-dirty") {
           console.warn(`  skipped [${ev.mount}] ${ev.file} (local edits detected; run graft push or --force)`);
+        } else if (ev.type === "source-missing") {
+          console.warn(`  paused [${ev.mount}] source directory missing (${ev.srcRoot}); keeping local files intact`);
+        } else if (ev.type === "source-restored") {
+          console.log(`  resumed [${ev.mount}] source directory restored (${ev.srcRoot})`);
+        } else if (ev.type === "manifest-deferred") {
+          console.log(`  note [${ev.mount}] upstream has uncommitted Git edits; graft.json will update once committed`);
         } else if (ev.type === "error") {
-          console.error(`  error [${ev.mount}] ${ev.file}:`, ev.error);
+          const msg = ev.error instanceof Error ? ev.error.message : String(ev.error);
+          console.error(`  error [${ev.mount}] ${ev.file}: ${msg}`);
         }
       },
     });
@@ -437,6 +499,15 @@ function main() {
 try {
   main();
 } catch (err) {
-  console.error(`graft error: ${err instanceof Error ? err.message : String(err)}`);
+  const message = err instanceof Error ? err.message : String(err);
+  const wantsJson = process.argv.some((a) => {
+    const l = a.toLowerCase();
+    return l === "--json" || l === "--json=true" || l === "--json=1";
+  });
+  if (wantsJson) {
+    console.log(JSON.stringify({ ok: false, error: message }, null, 2));
+  } else {
+    console.error(`graft error: ${message}`);
+  }
   process.exit(1);
 }
