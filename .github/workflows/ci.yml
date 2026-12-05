@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-node:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: "20"
+          - os: ubuntu-latest
+            node: "22"
+          - os: macos-latest
+            node: "22"
+          - os: windows-latest
+            node: "22"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run unit, chaos, and CLI tests
+        run: npm test
+      - name: Run 1,000-file stress & performance eval
+        run: npm run eval:stress
+
+  test-bun:
+    name: ubuntu-latest / Bun
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Run unit, chaos, and CLI tests under Bun
+        run: bun test test/graft.test.mjs test/chaos.test.mjs test/cli.test.mjs
+      - name: Run 1,000-file stress eval under Bun
+        run: bun test/stress.eval.mjs

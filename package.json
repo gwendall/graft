@@ -1,0 +1,39 @@
+{
+  "name": "graft-sync",
+  "version": "0.1.0",
+  "description": "Graft shared source folders across Git repos. Zero symlinks, instant local watch, 3-way merge, bidirectional upstream push, and AI-agent provenance.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "graft": "./bin/graft.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "AGENTS.md",
+    "SKILL.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "eval:stress": "node test/stress.eval.mjs",
+    "test:all": "node --test test/*.test.mjs && node test/stress.eval.mjs"
+  },
+  "keywords": [
+    "monorepo",
+    "polyrepo",
+    "vendoring",
+    "source-sync",
+    "expo",
+    "metro",
+    "ai-agents",
+    "git"
+  ]
+}

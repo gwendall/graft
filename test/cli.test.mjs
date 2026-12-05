@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const BIN = fileURLToPath(new URL("../bin/graft.mjs", import.meta.url));
+
+function runCli(args, cwd, { expectStatus = 0 } = {}) {
+  try {
+    const stdout = execFileSync(process.execPath, [BIN, ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    assert.equal(expectStatus, 0, `Expected exit ${expectStatus}, got 0 for: graft ${args.join(" ")}`);
+    return { status: 0, stdout, stderr: "" };
+  } catch (err) {
+    assert.equal(
+      err.status,
+      expectStatus,
+      `Expected exit ${expectStatus}, got ${err.status} for: graft ${args.join(" ")}\nstderr: ${err.stderr}`,
+    );
+    return { status: err.status, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? "") };
+  }
+}
+
+function git(args, cwd) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+describe("graft CLI binary contract & exit codes", () => {
+  it("supports --version, --help, add, check --json (0 vs 1), pull conflict (2), and push --dry-run", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-cli-"));
+    const master = path.join(root, "master");
+    const consumer = path.join(root, "consumer");
+    fs.mkdirSync(path.join(master, "lib"), { recursive: true });
+    fs.mkdirSync(consumer, { recursive: true });
+
+    git(["init", "-b", "main"], master);
+    git(["config", "user.email", "cli@graft.dev"], master);
+    git(["config", "user.name", "Graft CLI"], master);
+    fs.writeFileSync(path.join(master, "lib/core.ts"), "export const mode = 'alpha';\n");
+    git(["add", "."], master);
+    git(["commit", "-m", "v1"], master);
+
+    git(["init", "-b", "main"], consumer);
+
+    try {
+      const ver = runCli(["--version"], consumer);
+      assert.match(ver.stdout.trim(), /^\d+\.\d+\.\d+$/);
+
+      const help = runCli(["--help"], consumer);
+      assert.ok(help.stdout.includes("graft add"));
+
+      runCli(
+        ["add", "lib", "--repo", "acme/master", "--local", "../master", "--from", "lib", "--to", "src/lib"],
+        consumer,
+      );
+
+      // Clean check -> exit 0 + valid JSON
+      const okCheck = runCli(["check", "--json"], consumer, { expectStatus: 0 });
+      const parsedOk = JSON.parse(okCheck.stdout);
+      assert.equal(parsedOk[0].state, "in-sync");
+
+      // Local edit -> check exits 1, push --dry-run exits 0 without mutating master
+      const localFile = path.join(consumer, "src/lib/core.ts");
+      fs.writeFileSync(localFile, fs.readFileSync(localFile, "utf8").replace("alpha", "beta"));
+
+      const driftCheck = runCli(["check", "--json"], consumer, { expectStatus: 1 });
+      assert.equal(JSON.parse(driftCheck.stdout)[0].state, "local-edits");
+
+      const dryPush = runCli(["push", "lib", "--dry-run"], consumer, { expectStatus: 0 });
+      assert.ok(dryPush.stdout.includes("dry-run"));
+      assert.ok(fs.readFileSync(path.join(master, "lib/core.ts"), "utf8").includes("alpha"));
+
+      // Conflicting upstream edit -> pull exits 2 (merge conflict)
+      fs.writeFileSync(path.join(master, "lib/core.ts"), "export const mode = 'gamma';\n");
+      git(["add", "."], master);
+      git(["commit", "-m", "gamma"], master);
+
+      const conflictPull = runCli(["pull", "lib"], consumer, { expectStatus: 2 });
+      assert.ok(conflictPull.stderr.includes("CONFLICT: core.ts"));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
