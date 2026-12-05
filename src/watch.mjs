@@ -158,7 +158,7 @@ export function watchMounts(
           const sameFiles =
             prevKeys.length === nextKeys.length &&
             nextKeys.every((k) => prevFiles[k] === snapshotFiles[k]);
-          if (prevCommit === nextCommit && sameFiles) {
+          if (prevCommit === nextCommit && sameFiles && !m.fileCommits) {
             return;
           }
           if (resolvedCommit) m.commit = resolvedCommit;
@@ -454,6 +454,16 @@ export function watchMounts(
             }
           }
           if (canReplaceDir) {
+            // Also clean up tracked nested entries in knownHashes & graft.json even when `force: true`!
+            for (const subRel of insideFiles) {
+              const fullRel = `${actualDstRel}/${subRel}`;
+              const hadTracked = knownHashes.delete(fullRel);
+              lastSkippedKey.delete(fullRel);
+              if (hadTracked) {
+                persistManifestIfRequested(fullRel, null, null, { removed: true });
+                onEvent({ type: "removed", mount: name, file: fullRel });
+              }
+            }
             fs.rmSync(actualDstPath, { recursive: true, force: true });
           } else {
             const skipKey = `dir-conflict:${upHash}`;

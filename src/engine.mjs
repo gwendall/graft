@@ -82,7 +82,7 @@ function readCanonicalText(buf, relPath, { stripHeader = true } = {}) {
 }
 
 function joinSourceRelPath(mountFrom, relPath) {
-  const clean = mountFrom.replace(/\/+$/, "");
+  const clean = normalizePosixRel(mountFrom);
   if (!clean || clean === ".") return relPath;
   return `${clean}/${relPath}`;
 }
@@ -306,7 +306,11 @@ export function addMount(cwd, opts) {
 
     let resolvedRepo = repo;
     if (!resolvedRepo && absLocal) {
-      resolvedRepo = (isGitRepo(absLocal) && detectRepoSlug(absLocal)) || path.basename(absLocal);
+      const fallbackSlug = path
+        .basename(absLocal)
+        .replace(/\s+/g, "-")
+        .replace(/^-+/, "");
+      resolvedRepo = (isGitRepo(absLocal) && detectRepoSlug(absLocal)) || fallbackSlug || "local-repo";
     }
 
     const detectedLocalDir =
@@ -783,6 +787,12 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 if (blocker) {
                   conflicts.push(rel);
                   hasDeferredConflict = true;
+                  if (lockedHash !== null) {
+                    nextFiles[rel] = lockedHash;
+                    if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                      nextFileCommits[rel] = fileBaseCommit;
+                    }
+                  }
                   continue;
                 }
                 const mismatchPath = assertSafeSubpath(dstRoot, caseMismatchRel, "destination file");
@@ -807,6 +817,12 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 if (!exactPathExists(dstRoot, rel)) {
                   conflicts.push(rel);
                   hasDeferredConflict = true;
+                  if (lockedHash !== null) {
+                    nextFiles[rel] = lockedHash;
+                    if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                      nextFileCommits[rel] = fileBaseCommit;
+                    }
+                  }
                   continue;
                 }
                 renamedCase = true;
@@ -835,6 +851,12 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 if (blocker) {
                   conflicts.push(rel);
                   hasDeferredConflict = true;
+                  if (lockedHash !== null) {
+                    nextFiles[rel] = lockedHash;
+                    if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                      nextFileCommits[rel] = fileBaseCommit;
+                    }
+                  }
                   continue;
                 }
                 const mismatchPath = assertSafeSubpath(dstRoot, caseMismatchRel, "destination file");
@@ -852,7 +874,10 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
             if (!upstreamChanged) {
               nextFiles[rel] = lockedHash;
-              if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+              if (caseRenamedFrom.has(rel)) {
+                // Pure case-only rename with unchanged content: upstreamCommit holds the exact base content under `rel`!
+                nextFileCommits[rel] = upstreamCommit;
+              } else if (fileBaseCommit && fileBaseCommit !== prevCommit) {
                 nextFileCommits[rel] = fileBaseCommit;
               }
               keptLocal.push(rel);
@@ -968,7 +993,10 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
 function findStaleUpstreamFiles(baseRepoDir, mount, lockedFiles, modified, added, deleted) {
   const baseSrcRoot = assertSafeSubpath(baseRepoDir, mount.from, "mount.from", { allowRoot: true });
-  if (!fs.existsSync(baseSrcRoot)) return [];
+  if (!fs.existsSync(baseSrcRoot)) {
+    // If mount.from was deleted upstream, every locally-modified file was deleted upstream and is stale!
+    return modified.map((m) => m.rel);
+  }
   const stripHeader = mount.header !== false;
   const stale = [];
 
@@ -995,6 +1023,9 @@ function findStaleUpstreamFiles(baseRepoDir, mount, lockedFiles, modified, added
       if (upHash !== item.hash) {
         stale.push(item.rel);
       }
+    } else if (findCaseInsensitiveMatch(baseSrcRoot, item.rel)) {
+      // Upstream already has a differently-cased file (`Foo.ts` vs consumer's `foo.ts`): block silent APFS/NTFS overwrite!
+      stale.push(item.rel);
     }
   }
 
@@ -1036,6 +1067,50 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
       }
       caseRenamedOld.add(rel);
       caseRenamedNew.add(matchingNew.rel);
+    }
+  }
+
+  // Pre-check File<->Dir and Dir->File collisions BEFORE mutating any upstream files so failed direct pushes leave upstream untouched!
+  if (!force) {
+    const findRemainingInDir = (dirAbs, prefixRel) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+      for (const e of entries) {
+        const rel = `${prefixRel}/${e.name}`;
+        if (e.isSymbolicLink()) return e.name;
+        if (e.isDirectory()) {
+          const hit = findRemainingInDir(path.join(dirAbs, e.name), rel);
+          if (hit) return hit;
+        } else if (!deletedSet.has(rel)) {
+          return e.name;
+        }
+      }
+      return null;
+    };
+    for (const item of [...modified, ...added]) {
+      const targetPath = assertSafeSubpath(targetRoot, item.rel, "upstream file");
+      assertNoSymlinkSegments(targetRepoDir, targetPath, "upstream file");
+      const blockingFile = findBlockingFileAncestor(targetRoot, targetPath);
+      if (blockingFile) {
+        const relAnc = path.relative(targetRoot, blockingFile).replace(/\\/g, "/");
+        if (!deletedSet.has(relAnc)) {
+          throw new Error(
+            `Cannot push "${item.rel}" upstream because "${relAnc}" is currently a regular file. Pass --force to replace it.`,
+          );
+        }
+      }
+      if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isDirectory()) {
+        const surviving = findRemainingInDir(targetPath, item.rel);
+        if (surviving) {
+          throw new Error(
+            `Cannot replace upstream directory "${item.rel}" with a regular file because it still contains files (e.g. "${surviving}"). Remove them upstream or pass --force.`,
+          );
+        }
+      }
     }
   }
 

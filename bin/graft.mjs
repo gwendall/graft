@@ -155,6 +155,9 @@ function parseFlags(argv) {
         if (next === undefined || next.startsWith("--")) {
           throw new Error(`Option --${key} requires a value.`);
         }
+        if (next.length === 0) {
+          throw new Error(`Option --${key} requires a non-empty value.`);
+        }
         if (flags[key] !== undefined) {
           if (!REPEATABLE_VALUE_FLAGS.has(key)) {
             throw new Error(`Option --${key} cannot be specified more than once.`);

@@ -1939,7 +1939,7 @@ describe("blind-audit Round 10 regressions", () => {
       git(["commit", "-m", "c2"], upA);
       git(["push", "origin", "main"], upA);
       const dstA = path.join(consumer, "vendor/ui/a.ts");
-      fs.writeFileSync(dstA, fs.readFileSync(dstA, "utf8").replace("c1", "local-a"));
+      fs.writeFileSync(dstA, fs.readFileSync(dstA, "utf8").replace("'c1'", "'local-a'"));
       assert.throws(
         () => pushMount(consumer, "ui", { branch: "graft/dry-stale", commitMessage: "dry", remote: true, dryRun: true }),
         /upstream has newer changes in a\.ts/,
@@ -3512,6 +3512,146 @@ describe("blind-audit Round 16 regressions", () => {
       fs.unlinkSync(path.join(app2, "vendor/m/old.ts"));
       pushMount(app2, "m", { commitMessage: "rm local old" });
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("blind-audit Round 17 regressions", () => {
+  it("R17-P0-1, P1-1, P1-2, P1-5 & P1-7: blocks case-colliding upstream push, deleted mount.from resurrection, empty CLI value flags, spaces in local folder name, and partial direct push deletion on File<->Dir error", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r17-a-"));
+    try {
+      // P1-2: CLI rejects empty string value flags (`--branch ""`, `--cwd ""`, `--local ""`)
+      for (const args of [["push", "ui", "--branch", "", "--commit", "x"], ["check", "--cwd", ""], ["pull", "ui", "--local", ""]]) {
+        const res = cli(args, { cwd: root });
+        assert.equal(res.status, 1, `Expected exit 1 for ${args.join(" ")}`);
+        assert.match(res.stderr, /requires a non-empty value/);
+      }
+
+      // P1-5: local folder with spaces and leading dash without --repo succeeds cleanly
+      const spacedUp = path.join(root, "-Design System");
+      const appSpaced = path.join(root, "app-spaced");
+      fs.mkdirSync(path.join(spacedUp, "src"), { recursive: true });
+      fs.writeFileSync(path.join(spacedUp, "src/a.ts"), "export const a = 1;\n");
+      initGitRepo(appSpaced);
+      addMount(appSpaced, { name: "ds", local: "../-Design System", from: "src", to: "vendor/ds" });
+      assert.equal(readManifest(appSpaced).mounts.ds.repo, "Design-System");
+
+      // P0-1: consumer adding `foo.ts` cannot overwrite upstream's `Foo.ts` without --force!
+      const up = path.join(root, "up");
+      const app = path.join(root, "app");
+      initGitRepo(up);
+      initGitRepo(app);
+      fs.mkdirSync(path.join(up, "src"), { recursive: true });
+      fs.writeFileSync(path.join(up, "src/index.ts"), "export const v = 1;\n");
+      fs.writeFileSync(path.join(up, "src/blocker"), "regular file\n");
+      git(["add", "."], up);
+      git(["commit", "-m", "c1"], up);
+
+      addMount(app, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui", exclude: ["blocker"] });
+
+      fs.writeFileSync(path.join(up, "src/Foo.ts"), 'export const secret = "UPSTREAM_DATA";\n');
+      git(["add", "."], up);
+      git(["commit", "-m", "c2"], up);
+
+      fs.writeFileSync(path.join(app, "vendor/ui/foo.ts"), 'export const consumer = "CLOBBERED";\n');
+      assert.throws(() => pushMount(app, "ui", { commitMessage: "push foo" }), /newer changes|stale/i);
+      assert.match(fs.readFileSync(path.join(up, "src/Foo.ts"), "utf8"), /UPSTREAM_DATA/);
+      fs.unlinkSync(path.join(app, "vendor/ui/foo.ts"));
+
+      // P1-7: direct push hitting File<->Dir collision leaves upstream working tree 100% untouched (no partial unlink of index.ts!)
+      fs.unlinkSync(path.join(app, "vendor/ui/index.ts"));
+      fs.mkdirSync(path.join(app, "vendor/ui/blocker"), { recursive: true });
+      fs.writeFileSync(path.join(app, "vendor/ui/blocker/sub.ts"), "export const s = 1;\n");
+      assert.throws(() => pushMount(app, "ui", { commitMessage: "fail atomic" }), /currently a regular file/);
+      assert.ok(fs.existsSync(path.join(up, "src/index.ts")), "upstream src/index.ts must remain untouched on failed direct push");
+
+      // P1-1: deleting mount.from upstream blocks consumer from silently resurrecting modified files without --force!
+      fs.rmSync(path.join(app, "vendor/ui/blocker"), { recursive: true, force: true });
+      pullMount(app, "ui", { force: true });
+      git(["rm", "-r", "src"], up);
+      git(["commit", "-m", "rm-src"], up);
+      fs.writeFileSync(path.join(app, "vendor/ui/index.ts"), "export const v = 999;\n");
+      assert.throws(() => pushMount(app, "ui", { commitMessage: "resurrect" }), /newer changes|stale/i);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R17-P1-3, P1-4 & P1-6: preserves 3-way base across pure case-rename + deferred conflict, preserves lock entry on Step-3 dir-case blocker, and removes nested entries on force non-Git Dir->File watch swap", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r17-b-"));
+    let handle = null;
+    try {
+      // P1-3: pure case-rename of locally-edited file alongside deferred binary conflict preserves C2 base for Pull 2
+      const up = path.join(root, "up");
+      const app = path.join(root, "app");
+      initGitRepo(up);
+      initGitRepo(app);
+      fs.mkdirSync(path.join(up, "src/sub"), { recursive: true });
+      const fiveLines = "L1=base\nL2\nL3\nL4\nL5=base\n";
+      fs.writeFileSync(path.join(up, "src/Foo.ts"), fiveLines);
+      fs.writeFileSync(path.join(up, "src/sub/a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(up, "src/logo.bin"), Buffer.from([0x00, 0x01]));
+      git(["add", "."], up);
+      git(["commit", "-m", "c1"], up);
+      addMount(app, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui" });
+
+      fs.writeFileSync(path.join(app, "vendor/ui/Foo.ts"), fiveLines.replace("L1=base", "L1=LOCAL"));
+      fs.writeFileSync(path.join(app, "vendor/ui/logo.bin"), Buffer.from([0x00, 0x99]));
+      git(["mv", "src/Foo.ts", "src/_f.ts"], up);
+      git(["mv", "src/_f.ts", "src/foo.ts"], up);
+      fs.writeFileSync(path.join(up, "src/logo.bin"), Buffer.from([0x00, 0x02]));
+      git(["add", "-A"], up);
+      git(["commit", "-m", "c2"], up);
+
+      const p1 = pullMount(app, "ui")[0];
+      assert.deepEqual(p1.conflicts, ["logo.bin"]);
+      assert.ok(readManifest(app).mounts.ui.fileCommits?.["foo.ts"]);
+
+      // Resolve logo.bin; upstream c3 edits L5 -> Pull 2 MUST cleanly 3-way merge L1=LOCAL + L5=UPSTREAM!
+      fs.writeFileSync(path.join(app, "vendor/ui/logo.bin"), Buffer.from([0x00, 0x02]));
+      fs.writeFileSync(path.join(up, "src/foo.ts"), fiveLines.replace("L5=base", "L5=UPSTREAM"));
+      git(["add", "."], up);
+      git(["commit", "-m", "c3"], up);
+      const p2 = pullMount(app, "ui")[0];
+      assert.deepEqual(p2.conflicts, []);
+      const finalFoo = fs.readFileSync(path.join(app, "vendor/ui/foo.ts"), "utf8");
+      assert.match(finalFoo, /L1=LOCAL/);
+      assert.match(finalFoo, /L5=UPSTREAM/);
+
+      // P1-4: Step 3 caseMismatchRel dir-blocker on APFS preserves mount.files["sub/a.ts"]!
+      if (process.platform === "darwin" || process.platform === "win32") {
+        fs.renameSync(path.join(app, "vendor/ui/sub"), path.join(app, "vendor/ui/_sub"));
+        fs.renameSync(path.join(app, "vendor/ui/_sub"), path.join(app, "vendor/ui/Sub"));
+        fs.writeFileSync(path.join(app, "vendor/ui/Sub/local.ts"), "export const keep = 1;\n");
+        fs.writeFileSync(path.join(up, "src/sub/a.ts"), "export const a = 2;\n");
+        git(["add", "."], up);
+        git(["commit", "-m", "c4"], up);
+        const pBlocked = pullMount(app, "ui")[0];
+        assert.ok(pBlocked.conflicts.includes("sub/a.ts"));
+        assert.ok(Object.hasOwn(readManifest(app).mounts.ui.files, "sub/a.ts"));
+      }
+
+      // P1-6: force non-Git watch Dir->File swap cleans nested `foo/a.ts` from graft.json!
+      const ngUp = path.join(root, "ng-up");
+      const ngApp = path.join(root, "ng-app");
+      fs.mkdirSync(path.join(ngUp, "src/foo"), { recursive: true });
+      fs.writeFileSync(path.join(ngUp, "src/foo/a.ts"), "export const a = 1;\n");
+      initGitRepo(ngApp);
+      addMount(ngApp, { name: "ng", repo: "acme/ng", local: "../ng-up", from: "src", to: "vendor/ng" });
+
+      fs.rmSync(path.join(ngUp, "src/foo"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(ngUp, "src/foo"), "export const foo = 1;\n");
+
+      handle = watchMounts(ngApp, { mountName: "ng", force: true, updateManifest: true, pollIntervalMs: 50 });
+      await new Promise((r) => setTimeout(r, 260));
+      handle.close();
+      handle = null;
+
+      assert.equal(Object.hasOwn(readManifest(ngApp).mounts.ng.files, "foo/a.ts"), false);
+      assert.equal(checkMounts(ngApp, { mountName: "ng" })[0].state, "in-sync");
+    } finally {
+      handle?.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

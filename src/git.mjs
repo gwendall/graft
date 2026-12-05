@@ -317,7 +317,7 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
         if (ageMs > 100 && fs.existsSync(pidPath)) {
           const rawOwner = fs.readFileSync(pidPath, "utf8").trim();
           const rawPid = Number(rawOwner.split(":")[0]);
-          if (Number.isInteger(rawPid) && !isPidAlive(rawPid)) {
+          if (Number.isInteger(rawPid) && rawPid > 0 && !isPidAlive(rawPid)) {
             deadOwner = true;
           }
         }
@@ -347,7 +347,7 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
               if (curAge > 100 && fs.existsSync(pidPath)) {
                 const curOwner = fs.readFileSync(pidPath, "utf8").trim();
                 const curPid = Number(curOwner.split(":")[0]);
-                if (Number.isInteger(curPid) && !isPidAlive(curPid)) {
+                if (Number.isInteger(curPid) && curPid > 0 && !isPidAlive(curPid)) {
                   stillDead = true;
                 }
               }
