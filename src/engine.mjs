@@ -478,6 +478,18 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             fs.unlinkSync(dstRoot);
           }
 
+          // Guard fresh `add` against mismatched-case ancestor dirs (cannot be resolved safely even with --force!)
+          if (initialAdd && fs.existsSync(dstRoot)) {
+            for (const rel of upstreamRelFiles) {
+              const badAnc = findMismatchedAncestorDir(dstRoot, rel);
+              if (badAnc) {
+                throw new Error(
+                  `Destination "${mount.to}/${rel}" conflicts with existing directory "${mount.to}/${badAnc}/" with different casing. Rename or remove it first.`,
+                );
+              }
+            }
+          }
+
           // Guard fresh `add` against silently overwriting pre-existing differing files or File <-> Dir collisions unless `--force`
           if (initialAdd && !force) {
             for (const rel of upstreamRelFiles) {
@@ -651,8 +663,9 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               } else {
                 keptLocal.push(rel);
                 nextFiles[rel] = prevFiles[rel];
-                if (Object.hasOwn(prevFileCommits, rel)) {
-                  nextFileCommits[rel] = prevFileCommits[rel];
+                const keptCommit = prevFileCommits[rel] || prevCommit;
+                if (keptCommit) {
+                  nextFileCommits[rel] = keptCommit;
                 }
               }
             }
@@ -711,6 +724,15 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             const upHash = hashCanonicalBuffer(upBuf, rel, { stripHeader });
             const lockedHash = Object.hasOwn(effectivePrevFiles, rel) ? effectivePrevFiles[rel] : null;
             const fileBaseCommit = effectivePrevFileCommits[rel] || prevCommit;
+            const deferKey = caseRenamedFrom.get(rel) ?? rel;
+            const recordDeferredLock = () => {
+              if (lockedHash !== null) {
+                nextFiles[deferKey] = lockedHash;
+                if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                  nextFileCommits[deferKey] = fileBaseCommit;
+                }
+              }
+            };
 
             // Handle File -> Directory replacement (an ancestor path is still a regular file)
             const blockingFile = findBlockingFileAncestor(dstRoot, dstPath);
@@ -720,12 +742,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               } else {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
-                if (lockedHash !== null) {
-                  nextFiles[rel] = lockedHash;
-                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                    nextFileCommits[rel] = fileBaseCommit;
-                  }
-                }
+                recordDeferredLock();
                 continue;
               }
             }
@@ -738,12 +755,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               } else {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
-                if (lockedHash !== null) {
-                  nextFiles[rel] = lockedHash;
-                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                    nextFileCommits[rel] = fileBaseCommit;
-                  }
-                }
+                recordDeferredLock();
                 continue;
               }
             }
@@ -754,16 +766,15 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                   // Modify/delete conflict: consumer deleted locally while upstream modified it!
                   conflicts.push(rel);
                   hasDeferredConflict = true;
-                  nextFiles[rel] = lockedHash;
-                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                    nextFileCommits[rel] = fileBaseCommit;
-                  }
+                  recordDeferredLock();
                   continue;
                 }
                 // Only local deleted it (upstream unchanged): preserve local deletion unless --force
                 keptLocal.push(rel);
                 nextFiles[rel] = lockedHash;
-                if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                if (caseRenamedFrom.has(rel)) {
+                  nextFileCommits[rel] = upstreamCommit;
+                } else if (fileBaseCommit && fileBaseCommit !== prevCommit) {
                   nextFileCommits[rel] = fileBaseCommit;
                 }
                 continue;
@@ -771,12 +782,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               if (findMismatchedAncestorDir(dstRoot, rel)) {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
-                if (lockedHash !== null) {
-                  nextFiles[rel] = lockedHash;
-                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                    nextFileCommits[rel] = fileBaseCommit;
-                  }
-                }
+                recordDeferredLock();
                 continue;
               }
               writeFileAtomic(dstPath, formatForDest(upBuf, rel, mount, upstreamCommit), { mode: srcMode });
@@ -791,12 +797,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             if (hasConflictMarkers(localBuf) && !force) {
               conflicts.push(rel);
               hasDeferredConflict = true;
-              if (lockedHash !== null) {
-                nextFiles[rel] = lockedHash;
-                if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                  nextFileCommits[rel] = fileBaseCommit;
-                }
-              }
+              recordDeferredLock();
               continue;
             }
 
@@ -810,12 +811,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 if (blocker) {
                   conflicts.push(rel);
                   hasDeferredConflict = true;
-                  if (lockedHash !== null) {
-                    nextFiles[rel] = lockedHash;
-                    if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                      nextFileCommits[rel] = fileBaseCommit;
-                    }
-                  }
+                  recordDeferredLock();
                   continue;
                 }
                 const mismatchPath = assertSafeSubpath(dstRoot, caseMismatchRel, "destination file");
@@ -840,12 +836,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 if (!exactPathExists(dstRoot, rel)) {
                   conflicts.push(rel);
                   hasDeferredConflict = true;
-                  if (lockedHash !== null) {
-                    nextFiles[rel] = lockedHash;
-                    if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                      nextFileCommits[rel] = fileBaseCommit;
-                    }
-                  }
+                  recordDeferredLock();
                   continue;
                 }
                 renamedCase = true;
@@ -874,12 +865,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 if (blocker) {
                   conflicts.push(rel);
                   hasDeferredConflict = true;
-                  if (lockedHash !== null) {
-                    nextFiles[rel] = lockedHash;
-                    if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                      nextFileCommits[rel] = fileBaseCommit;
-                    }
-                  }
+                  recordDeferredLock();
                   continue;
                 }
                 const mismatchPath = assertSafeSubpath(dstRoot, caseMismatchRel, "destination file");
@@ -891,12 +877,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               if (findMismatchedAncestorDir(dstRoot, rel)) {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
-                if (lockedHash !== null) {
-                  nextFiles[rel] = lockedHash;
-                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                    nextFileCommits[rel] = fileBaseCommit;
-                  }
-                }
+                recordDeferredLock();
                 continue;
               }
               writeFileAtomic(dstPath, formatForDest(upBuf, rel, mount, upstreamCommit), { mode: srcMode });
@@ -922,12 +903,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             if (isBinaryBuffer(upBuf) || isBinaryBuffer(localBuf)) {
               conflicts.push(rel);
               hasDeferredConflict = true;
-              if (lockedHash !== null) {
-                nextFiles[rel] = lockedHash;
-                if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                  nextFileCommits[rel] = fileBaseCommit;
-                }
-              }
+              recordDeferredLock();
               continue;
             }
 
@@ -955,12 +931,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               if (blocker) {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
-                if (lockedHash !== null) {
-                  nextFiles[rel] = lockedHash;
-                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
-                    nextFileCommits[rel] = fileBaseCommit;
-                  }
-                }
+                recordDeferredLock();
                 continue;
               }
               const mismatchPath = assertSafeSubpath(dstRoot, caseMismatchRel, "destination file");
@@ -982,25 +953,25 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             }
           }
 
-          // Keep prevCommit when any file deferred its merge (unresolved markers / binary / modify-delete / File<->Dir)
-          // while recording per-file commits for already-advanced files so subsequent 3-way merges use each file's true ancestor!
+          // Keep prevCommit when any file deferred its merge (unresolved markers / binary / modify-delete / File<->Dir),
+          // and ALWAYS preserve sparse per-file commits whenever any retained file's commit differs from final mount.commit
+          // (e.g. Step 2 keptLocal after upstream deletion, or files already updated while another file deferred)!
           if (!hasDeferredConflict || !prevCommit) {
             mount.commit = upstreamCommit;
-            delete mount.fileCommits;
+          }
+          const finalCommit = mount.commit;
+          const sparseCommits = Object.create(null);
+          let hasSparse = false;
+          for (const [f, cSha] of Object.entries(nextFileCommits)) {
+            if (Object.hasOwn(nextFiles, f) && cSha && cSha !== finalCommit) {
+              sparseCommits[f] = cSha;
+              hasSparse = true;
+            }
+          }
+          if (hasSparse) {
+            mount.fileCommits = sparseCommits;
           } else {
-            const sparseCommits = Object.create(null);
-            let hasSparse = false;
-            for (const [f, cSha] of Object.entries(nextFileCommits)) {
-              if (Object.hasOwn(nextFiles, f) && cSha && cSha !== prevCommit) {
-                sparseCommits[f] = cSha;
-                hasSparse = true;
-              }
-            }
-            if (hasSparse) {
-              mount.fileCommits = sparseCommits;
-            } else {
-              delete mount.fileCommits;
-            }
+            delete mount.fileCommits;
           }
           mount.files = nextFiles;
           return {
@@ -1108,6 +1079,45 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     }
   }
 
+  // Pre-check mismatched-case ancestor directories and --force case-colliding existing files BEFORE mutating upstream!
+  const forceCaseReplace = new Map(); // item.rel -> existingCaseRel
+  const vacatingUpstream = new Set(deletedSet);
+  if (force) {
+    for (const item of [...modified, ...added]) {
+      if (!exactPathExists(targetRoot, item.rel)) {
+        const hit = findCaseInsensitiveMatch(targetRoot, item.rel);
+        if (hit && !deletedSet.has(hit)) {
+          const hitPath = assertSafeSubpath(targetRoot, hit, "upstream file");
+          if (fs.existsSync(hitPath) && fs.lstatSync(hitPath).isFile()) {
+            forceCaseReplace.set(item.rel, hit);
+            vacatingUpstream.add(hit);
+          }
+        }
+      }
+    }
+  }
+  for (const item of [...modified, ...added]) {
+    const existingCase = forceCaseReplace.get(item.rel);
+    if (existingCase) {
+      const blocker = findDirCaseBlocker(targetRoot, existingCase, item.rel, vacatingUpstream);
+      if (blocker) {
+        throw new Error(
+          `Cannot push "${item.rel}" upstream because "${blocker}" still lives in the old-cased directory on a case-insensitive filesystem. Rename or remove it upstream first.`,
+        );
+      }
+    }
+    const badAnc = findMismatchedAncestorDir(targetRoot, item.rel);
+    if (badAnc) {
+      const synthOld = `${badAnc}/${path.basename(item.rel)}`;
+      const blocker = findDirCaseBlocker(targetRoot, synthOld, item.rel, vacatingUpstream);
+      if (blocker) {
+        throw new Error(
+          `Cannot push "${item.rel}" upstream because directory "${badAnc}" already exists with different casing on a case-insensitive filesystem (contains "${blocker}"). Rename or remove it upstream first.`,
+        );
+      }
+    }
+  }
+
   // Pre-check File<->Dir and Dir->File collisions BEFORE mutating any upstream files so failed direct pushes leave upstream untouched!
   if (!force) {
     const findRemainingInDir = (dirAbs, prefixRel) => {
@@ -1116,6 +1126,10 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
         entries = fs.readdirSync(dirAbs, { withFileTypes: true });
       } catch {
         return null;
+      }
+      if (entries.length === 0) {
+        // Empty subdirectories prevent Dir->File replacement without --force and must fail atomically before mutating!
+        return path.basename(dirAbs);
       }
       for (const e of entries) {
         const rel = `${prefixRel}/${e.name}`;
@@ -1180,6 +1194,20 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     }
   }
 
+  for (const [, existingCase] of forceCaseReplace) {
+    hasCaseIndexSwap = true;
+    if (upstreamIsGit) {
+      const oldRepoRel = joinSourceRelPath(mount.from, existingCase);
+      runGit(["rm", "--cached", "--ignore-unmatch", "--", oldRepoRel], targetRepoDir, { allowFailure: true });
+    }
+    const existingPath = assertSafeSubpath(targetRoot, existingCase, "upstream file");
+    assertNoSymlinkSegments(targetRepoDir, existingPath, "upstream file");
+    if (exactPathExists(targetRoot, existingCase) && fs.lstatSync(existingPath).isFile()) {
+      fs.unlinkSync(existingPath);
+      removeEmptyParents(path.dirname(existingPath), targetRoot);
+    }
+  }
+
   for (const item of [...modified, ...added]) {
     const targetPath = assertSafeSubpath(targetRoot, item.rel, "upstream file");
     assertNoSymlinkSegments(targetRepoDir, targetPath, "upstream file");
@@ -1188,6 +1216,15 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     const blockingFile = findBlockingFileAncestor(targetRoot, targetPath);
     if (blockingFile) {
       if (force) {
+        const rawRelAnc = path.relative(targetRoot, blockingFile).replace(/\\/g, "/");
+        const exactRelAnc = exactPathExists(targetRoot, rawRelAnc)
+          ? rawRelAnc
+          : findCaseInsensitiveMatch(targetRoot, rawRelAnc) || rawRelAnc;
+        hasCaseIndexSwap = true;
+        if (upstreamIsGit) {
+          const ancRepoRel = joinSourceRelPath(mount.from, exactRelAnc);
+          runGit(["rm", "--cached", "--ignore-unmatch", "--", ancRepoRel], targetRepoDir, { allowFailure: true });
+        }
         fs.unlinkSync(blockingFile);
       } else {
         const relAnc = path.relative(targetRoot, blockingFile).replace(/\\/g, "/");
@@ -1201,6 +1238,18 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isDirectory()) {
       const remaining = fs.readdirSync(targetPath);
       if (remaining.length === 0 || force) {
+        if (remaining.length > 0 && force) {
+          const exactDirRel = exactPathExists(targetRoot, item.rel)
+            ? item.rel
+            : findCaseInsensitiveMatch(targetRoot, item.rel) || item.rel;
+          hasCaseIndexSwap = true;
+          if (upstreamIsGit) {
+            const dirRepoRel = joinSourceRelPath(mount.from, exactDirRel);
+            runGit(["rm", "-r", "--cached", "--ignore-unmatch", "--", dirRepoRel], targetRepoDir, {
+              allowFailure: true,
+            });
+          }
+        }
         fs.rmSync(targetPath, { recursive: true, force: true });
       } else {
         throw new Error(
@@ -1214,9 +1263,9 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
       ? item.buf
       : Buffer.from(readCanonicalText(item.buf, item.rel, { stripHeader }), "utf8");
     writeFileAtomic(targetPath, cleanBuf, { mode: srcMode });
-    if (caseRenamedNew.has(item.rel) && !exactPathExists(targetRoot, item.rel)) {
+    if (!exactPathExists(targetRoot, item.rel)) {
       throw new Error(
-        `Cannot push case-only rename "${item.rel}" upstream: destination filesystem preserved the old directory casing.`,
+        `Cannot push "${item.rel}" upstream: destination filesystem preserved a different path casing.`,
       );
     }
   }
@@ -1401,16 +1450,30 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         );
       }
 
-      // Phase 1 pre-check: direct `--commit` with case-only renames or case-changing File<->Dir swaps
-      // cannot use `git commit --only` on APFS/NTFS, so fail fast BEFORE mutating upstream disk/index if unrelated files are staged!
+      // Phase 1 pre-check: direct `--commit` with case-only renames, case-changing File<->Dir swaps,
+      // or `--force` case-colliding added files cannot use `git commit --only` on APFS/NTFS,
+      // so fail fast BEFORE mutating upstream disk/index if unrelated files are staged!
       if (effectiveCommitMsg) {
-        const willHaveCaseRenames = deleted.some((d) => {
-          const dl = d.toLowerCase();
-          return added.some((a) => {
-            const al = a.rel.toLowerCase();
-            return dl === al || al.startsWith(`${dl}/`) || dl.startsWith(`${al}/`);
-          });
-        });
+        const willHaveCaseRenames =
+          deleted.some((d) => {
+            const dl = d.toLowerCase();
+            return added.some((a) => {
+              const al = a.rel.toLowerCase();
+              return dl === al || al.startsWith(`${dl}/`) || dl.startsWith(`${al}/`);
+            });
+          }) ||
+          (force &&
+            fs.existsSync(srcRootCheck) &&
+            [...modified, ...added].some((a) => {
+              const targetCheck = assertSafeSubpath(srcRootCheck, a.rel, "upstream file");
+              return (
+                (!exactPathExists(srcRootCheck, a.rel) && Boolean(findCaseInsensitiveMatch(srcRootCheck, a.rel))) ||
+                Boolean(findBlockingFileAncestor(srcRootCheck, targetCheck)) ||
+                (fs.existsSync(targetCheck) &&
+                  fs.lstatSync(targetCheck).isDirectory() &&
+                  fs.readdirSync(targetCheck).length > 0)
+              );
+            }));
         if (willHaveCaseRenames) {
           const normFrom = normalizePosixRel(mount.from);
           const cleanFromPrefix = normFrom === "." ? "" : `${normFrom}/`;
@@ -1467,11 +1530,17 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
     }
 
-    // Direct (non-worktree) remote push: fail fast in Phase 1 if origin/<targetBranch> is ahead or diverged
-    // so we NEVER mutate/diverge the local branch before failing `git push`!
-    if (!useWorktree && wantRemotePush && upstreamIsGit) {
+    // Direct (non-worktree) push: fail fast in Phase 1 if origin/<targetBranch> is ahead or diverged
+    // (even on local-only push!) so we NEVER commit onto stale local HEAD and diverge/revert pulled files!
+    if (!useWorktree && upstreamIsGit && (wantRemotePush || !force)) {
       const directTargetBranch = branch || currentUpstreamBranch;
-      const remoteDirectRef = directTargetBranch ? fetchRemoteBranchIfExists(srcRepoDir, directTargetBranch) : null;
+      const remoteDirectRef = directTargetBranch
+        ? wantRemotePush
+          ? fetchRemoteBranchIfExists(srcRepoDir, directTargetBranch)
+          : resolveRefCommit(srcRepoDir, `refs/remotes/origin/${directTargetBranch}`)
+            ? `refs/remotes/origin/${directTargetBranch}`
+            : null
+        : null;
       if (remoteDirectRef) {
         const remoteSha = resolveRefCommit(srcRepoDir, remoteDirectRef);
         const localSha = resolveRefCommit(srcRepoDir, `refs/heads/${directTargetBranch}`) || getHeadCommit(srcRepoDir);
@@ -1484,13 +1553,19 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     }
 
     // Pre-validate stale upstream files against BOTH tracked ref AND any existing target/PR branch (runs on --dry-run too!)
-    // Always resolve upstreamHeadBeforePush against the actual tracked ref (even when --force is passed!)
-    // so pushing onto tracked ref from a differently-checked-out local repo NEVER advances mount.commit over unpulled commits!
+    // For direct non-worktree push, upstreamHeadBeforePush MUST be the actual checked-out HEAD parent commit;
+    // for isolated worktree push, resolve against the actual worktree/tracked ref commit (even when --force is passed!).
     let upstreamHeadBeforePush =
-      (upstreamIsGit && (resolveRefCommit(srcRepoDir, trackedCleanRef) || getHeadCommit(srcRepoDir))) || "local";
+      (upstreamIsGit &&
+        (useWorktree
+          ? resolveRefCommit(srcRepoDir, worktreeBaseRef || trackedCleanRef) || getHeadCommit(srcRepoDir)
+          : getHeadCommit(srcRepoDir))) ||
+      "local";
     if (!force) {
       withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, fromLocal: false }, (cleanBaseDir) => {
-        upstreamHeadBeforePush = getHeadCommit(cleanBaseDir) || upstreamHeadBeforePush;
+        if (useWorktree) {
+          upstreamHeadBeforePush = getHeadCommit(cleanBaseDir) || upstreamHeadBeforePush;
+        }
         const stale = findStaleUpstreamFiles(cleanBaseDir, mount, lockedFiles, modified, added, deleted);
         if (stale.length > 0) {
           throw new Error(

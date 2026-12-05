@@ -516,6 +516,9 @@ function cloneRefIntoCache(candidates, ref, cacheDir) {
             );
           }
         }
+        // Detach HEAD in cacheDir so `withTempWorktree(..., { branch: ref })` never fails with
+        // "cannot force update the branch '<ref>' used by worktree" on a fresh cache!
+        runGit(["checkout", "--detach", "HEAD"], cacheDir, { allowFailure: true, env: gitEnv });
       }
       return;
     } catch (err) {

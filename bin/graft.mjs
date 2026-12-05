@@ -205,7 +205,7 @@ const COMMAND_MAX_POSITIONAL = {
 };
 
 function validateCommandFlags(cmd, flags, extraPositional = []) {
-  const allowed = COMMAND_ALLOWED_FLAGS[cmd];
+  const allowed = Object.hasOwn(COMMAND_ALLOWED_FLAGS, cmd) ? COMMAND_ALLOWED_FLAGS[cmd] : null;
   if (allowed) {
     for (const key of Object.keys(flags)) {
       if (!allowed.has(key)) {
@@ -280,10 +280,16 @@ function main() {
       fromLocal: Boolean(flags["from-local"]),
       force: Boolean(flags.force),
     });
+    let hadConflicts = false;
     for (const r of results) {
       console.log(`graft add ${r.name}: ${r.updated.length} files synced @ ${r.commit.slice(0, 10)} (${r.resolvedVia})`);
+      if (r.conflicts.length > 0) {
+        hadConflicts = true;
+        console.log(`  CONFLICTS: ${r.conflicts.join(", ")}`);
+      }
       if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
     }
+    if (hadConflicts) process.exit(2);
     return;
   }
 

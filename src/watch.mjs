@@ -6,6 +6,7 @@ import {
   exactPathExists,
   findCaseInsensitiveMatch,
   findDirCaseBlocker,
+  findMismatchedAncestorDir,
   matchesPatterns,
   removeEmptyParents,
   walkFilteredFiles,
@@ -506,6 +507,16 @@ export function watchMounts(
         }
       }
 
+      const badAnc = findMismatchedAncestorDir(dstRoot, rel);
+      if (badAnc) {
+        const skipKey = `case-dir-blocked:${badAnc}->${rel}`;
+        if (lastSkippedKey.get(rel) !== skipKey) {
+          lastSkippedKey.set(rel, skipKey);
+          onEvent({ type: "skipped-dirty", mount: name, file: rel });
+        }
+        return;
+      }
+
       lastSkippedKey.delete(rel);
       const commit = getHeadCommit(srcRepoDir) || "local";
       const cleanFrom = mount.from.replace(/\/+$/, "");
@@ -603,7 +614,8 @@ export function watchMounts(
         }
 
         const vacatingSet = new Set(preCandidates.map((c) => c.oldRel));
-        for (const oldRel of lastSeenFiles) {
+        const deletionCandidates = new Set([...lastSeenFiles, ...lastSkippedKey.keys()]);
+        for (const oldRel of deletionCandidates) {
           if (currentSet.has(oldRel) || vacatingSet.has(oldRel)) continue;
           if (!exactPathExists(dstRoot, oldRel)) continue;
           try {
@@ -648,8 +660,9 @@ export function watchMounts(
             stagedBatchRenames.push({ ...item, tmpDst });
           }
 
-          // Process remaining true deletions BEFORE restoring batch case renames so deleted siblings empty old dirs too!
-          for (const oldRel of lastSeenFiles) {
+          // Process remaining true deletions (including previously-skipped dirty deletions now reverted to clean!)
+          // BEFORE restoring batch case renames so deleted siblings empty old dirs too!
+          for (const oldRel of deletionCandidates) {
             if (!currentSet.has(oldRel) && !batchCaseOldSet.has(oldRel)) {
               try {
                 syncOne(oldRel);
