@@ -7,6 +7,7 @@ import {
   exactPathExists,
   findCaseInsensitiveMatch,
   findDirCaseBlocker,
+  findMismatchedAncestorDir,
   matchesPatterns,
   removeEmptyParents,
   walkFilteredFiles,
@@ -313,8 +314,18 @@ export function addMount(cwd, opts) {
       resolvedRepo = (isGitRepo(absLocal) && detectRepoSlug(absLocal)) || fallbackSlug || "local-repo";
     }
 
+    const directLocalRepo =
+      resolvedRepo &&
+      (resolvedRepo.startsWith("/") ||
+        resolvedRepo.startsWith("./") ||
+        resolvedRepo.startsWith("../") ||
+        /^[a-zA-Z]:[\\/]/.test(resolvedRepo))
+        ? path.resolve(cwd, resolvedRepo)
+        : null;
     const detectedLocalDir =
-      absLocal || resolveLocalLink(cwd, name, { repo: resolvedRepo })?.dir || null;
+      absLocal ||
+      resolveLocalLink(cwd, name, { repo: resolvedRepo })?.dir ||
+      (directLocalRepo && fs.existsSync(directLocalRepo) ? directLocalRepo : null);
     const resolvedRef =
       ref || detectDefaultBranch({ localDir: detectedLocalDir, repoSpec: resolvedRepo }) || "main";
 
@@ -656,9 +667,10 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               item.restored = true;
               if (!exactPathExists(dstRoot, item.newRel)) {
                 blockedCaseRenames.set(item.newRel, item.oldRel);
-                // Restore original file casing if filename itself changed case
-                if (path.basename(item.oldRel) !== path.basename(item.newRel)) {
+                // Restore original path casing whenever any segment changed case
+                if (item.oldRel !== item.newRel) {
                   try {
+                    fs.mkdirSync(path.dirname(item.oldDst), { recursive: true });
                     fs.renameSync(item.newDst, item.oldDst);
                   } catch {}
                 }
@@ -753,6 +765,17 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 nextFiles[rel] = lockedHash;
                 if (fileBaseCommit && fileBaseCommit !== prevCommit) {
                   nextFileCommits[rel] = fileBaseCommit;
+                }
+                continue;
+              }
+              if (findMismatchedAncestorDir(dstRoot, rel)) {
+                conflicts.push(rel);
+                hasDeferredConflict = true;
+                if (lockedHash !== null) {
+                  nextFiles[rel] = lockedHash;
+                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                    nextFileCommits[rel] = fileBaseCommit;
+                  }
                 }
                 continue;
               }
@@ -864,6 +887,17 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                   fs.unlinkSync(mismatchPath);
                   removeEmptyParents(path.dirname(mismatchPath), dstRoot);
                 }
+              }
+              if (findMismatchedAncestorDir(dstRoot, rel)) {
+                conflicts.push(rel);
+                hasDeferredConflict = true;
+                if (lockedHash !== null) {
+                  nextFiles[rel] = lockedHash;
+                  if (fileBaseCommit && fileBaseCommit !== prevCommit) {
+                    nextFileCommits[rel] = fileBaseCommit;
+                  }
+                }
+                continue;
               }
               writeFileAtomic(dstPath, formatForDest(upBuf, rel, mount, upstreamCommit), { mode: srcMode });
               nextFiles[rel] = upHash;
@@ -1000,8 +1034,7 @@ function findStaleUpstreamFiles(baseRepoDir, mount, lockedFiles, modified, added
   const stripHeader = mount.header !== false;
   const stale = [];
 
-  // Identify case-only renames so `added` (`foo.ts`) doesn't false-match `Foo.ts` on APFS/NTFS
-  const deletedLower = new Set(deleted.map((r) => r.toLowerCase()));
+  const deletedSet = new Set(deleted);
 
   for (const item of modified) {
     const upPath = path.join(baseSrcRoot, item.rel);
@@ -1016,16 +1049,21 @@ function findStaleUpstreamFiles(baseRepoDir, mount, lockedFiles, modified, added
   }
 
   for (const item of added) {
-    if (deletedLower.has(item.rel.toLowerCase())) continue;
     const upPath = path.join(baseSrcRoot, item.rel);
     if (exactPathExists(baseSrcRoot, item.rel) && fs.lstatSync(upPath).isFile()) {
       const upHash = hashCanonicalBuffer(fs.readFileSync(upPath), item.rel, { stripHeader });
       if (upHash !== item.hash) {
         stale.push(item.rel);
       }
-    } else if (findCaseInsensitiveMatch(baseSrcRoot, item.rel)) {
-      // Upstream already has a differently-cased file (`Foo.ts` vs consumer's `foo.ts`): block silent APFS/NTFS overwrite!
-      stale.push(item.rel);
+      continue;
+    }
+    const caseHit = findCaseInsensitiveMatch(baseSrcRoot, item.rel);
+    if (caseHit && !deletedSet.has(caseHit)) {
+      const hitPath = path.join(baseSrcRoot, caseHit);
+      // Only flag file case-collision (not a directory being cleanly replaced via Dir->File swap)
+      if (fs.existsSync(hitPath) && fs.lstatSync(hitPath).isFile()) {
+        stale.push(item.rel);
+      }
     }
   }
 
@@ -1096,15 +1134,21 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
       assertNoSymlinkSegments(targetRepoDir, targetPath, "upstream file");
       const blockingFile = findBlockingFileAncestor(targetRoot, targetPath);
       if (blockingFile) {
-        const relAnc = path.relative(targetRoot, blockingFile).replace(/\\/g, "/");
-        if (!deletedSet.has(relAnc)) {
+        const rawRelAnc = path.relative(targetRoot, blockingFile).replace(/\\/g, "/");
+        const exactRelAnc = exactPathExists(targetRoot, rawRelAnc)
+          ? rawRelAnc
+          : findCaseInsensitiveMatch(targetRoot, rawRelAnc) || rawRelAnc;
+        if (!deletedSet.has(exactRelAnc)) {
           throw new Error(
-            `Cannot push "${item.rel}" upstream because "${relAnc}" is currently a regular file. Pass --force to replace it.`,
+            `Cannot push "${item.rel}" upstream because "${exactRelAnc}" is currently a regular file. Pass --force to replace it.`,
           );
         }
       }
       if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isDirectory()) {
-        const surviving = findRemainingInDir(targetPath, item.rel);
+        const exactDirRel = exactPathExists(targetRoot, item.rel)
+          ? item.rel
+          : findCaseInsensitiveMatch(targetRoot, item.rel) || item.rel;
+        const surviving = findRemainingInDir(targetPath, exactDirRel);
         if (surviving) {
           throw new Error(
             `Cannot replace upstream directory "${item.rel}" with a regular file because it still contains files (e.g. "${surviving}"). Remove them upstream or pass --force.`,
@@ -1114,13 +1158,22 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     }
   }
 
+  const isCaseCollisionSwap = (oldRel, newRel) => {
+    const o = oldRel.toLowerCase();
+    const n = newRel.toLowerCase();
+    return o === n || n.startsWith(`${o}/`) || o.startsWith(`${n}/`);
+  };
+  let hasCaseIndexSwap = false;
   for (const rel of deleted) {
+    if (added.some((a) => isCaseCollisionSwap(rel, a.rel))) {
+      hasCaseIndexSwap = true;
+      if (upstreamIsGit) {
+        const oldRepoRel = joinSourceRelPath(mount.from, rel);
+        runGit(["rm", "--cached", "--ignore-unmatch", "--", oldRepoRel], targetRepoDir, { allowFailure: true });
+      }
+    }
     const targetPath = assertSafeSubpath(targetRoot, rel, "mount.files entry");
     assertNoSymlinkSegments(targetRepoDir, targetPath, "upstream file");
-    if (caseRenamedOld.has(rel) && upstreamIsGit) {
-      const oldRepoRel = joinSourceRelPath(mount.from, rel);
-      runGit(["rm", "--cached", "--ignore-unmatch", "--", oldRepoRel], targetRepoDir, { allowFailure: true });
-    }
     if (exactPathExists(targetRoot, rel) && fs.lstatSync(targetPath).isFile()) {
       fs.unlinkSync(targetPath);
       removeEmptyParents(path.dirname(targetPath), targetRoot);
@@ -1168,7 +1221,7 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     }
   }
 
-  return { hasCaseRenames: caseRenamedOld.size > 0 };
+  return { hasCaseRenames: caseRenamedOld.size > 0 || hasCaseIndexSwap };
 }
 
 /**
@@ -1348,11 +1401,16 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         );
       }
 
-      // Phase 1 pre-check: direct `--commit` with case-only renames cannot use `git commit --only` on APFS/NTFS,
-      // so fail fast BEFORE mutating upstream disk/index if unrelated files are staged outside `mount.from`!
+      // Phase 1 pre-check: direct `--commit` with case-only renames or case-changing File<->Dir swaps
+      // cannot use `git commit --only` on APFS/NTFS, so fail fast BEFORE mutating upstream disk/index if unrelated files are staged!
       if (effectiveCommitMsg) {
-        const addedLower = new Set(added.map((a) => a.rel.toLowerCase()));
-        const willHaveCaseRenames = deleted.some((d) => addedLower.has(d.toLowerCase()));
+        const willHaveCaseRenames = deleted.some((d) => {
+          const dl = d.toLowerCase();
+          return added.some((a) => {
+            const al = a.rel.toLowerCase();
+            return dl === al || al.startsWith(`${dl}/`) || dl.startsWith(`${al}/`);
+          });
+        });
         if (willHaveCaseRenames) {
           const normFrom = normalizePosixRel(mount.from);
           const cleanFromPrefix = normFrom === "." ? "" : `${normFrom}/`;

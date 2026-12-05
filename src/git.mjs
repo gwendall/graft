@@ -224,7 +224,7 @@ export function assertSafeRepoSpec(repoSpec) {
     if (!/^(?:https?|ssh|git|file):\/\//i.test(s)) {
       throw new Error(`Unsupported repo URL scheme in "${repoSpec}": allowed schemes are https://, http://, ssh://, git://, file://.`);
     }
-    if (/^ssh:\/\/(?:[^/@]*@)?-/i.test(s)) {
+    if (/^ssh:\/\/(?:[^/]*@)?-/i.test(s)) {
       throw new Error(`Unsafe SSH hostname in "${repoSpec}": hostname must not start with "-".`);
     }
   }

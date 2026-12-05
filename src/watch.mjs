@@ -53,7 +53,16 @@ export function watchMounts(
   const watchers = [];
   const intervals = [];
   const timers = new Map();
+  const closeAll = () => {
+    for (const t of timers.values()) clearTimeout(t);
+    timers.clear();
+    for (const iv of intervals) clearInterval(iv);
+    intervals.length = 0;
+    for (const w of watchers) w.close();
+    watchers.length = 0;
+  };
 
+  try {
   for (const name of names) {
     if (!Object.hasOwn(manifest.mounts, name)) {
       throw new Error(`Mount "${name}" not found in graft.json.`);
@@ -744,15 +753,12 @@ export function watchMounts(
 
     onEvent({ type: "watching", mount: name, srcRoot, dstRoot, mode, resolvedVia });
   }
+  } catch (err) {
+    closeAll();
+    throw err;
+  }
 
   return {
-    close() {
-      for (const t of timers.values()) clearTimeout(t);
-      timers.clear();
-      for (const iv of intervals) clearInterval(iv);
-      intervals.length = 0;
-      for (const w of watchers) w.close();
-      watchers.length = 0;
-    },
+    close: closeAll,
   };
 }

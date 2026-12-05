@@ -3186,7 +3186,7 @@ describe("blind-audit Round 16 regressions", () => {
 
       const workerScript = `
         import fs from "node:fs";
-        import { withCacheLock } from ${JSON.stringify(path.resolve(import.meta.dirname, "..", "src/git.mjs"))};
+        import { withCacheLock } from ${JSON.stringify(pathToFileURL(path.resolve(import.meta.dirname, "..", "src/git.mjs")).href)};
         const id = process.argv[2];
         const logPath = process.argv[3];
         withCacheLock("race-test", () => {
@@ -3652,6 +3652,127 @@ describe("blind-audit Round 17 regressions", () => {
       assert.equal(checkMounts(ngApp, { mountName: "ng" })[0].state, "in-sync");
     } finally {
       handle?.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("blind-audit Round 18 regressions", () => {
+  it("R18-P0-1, P1-1 & P1-4: empty subdirs block dir case-renames cleanly in pull/push/watch, new files reject mismatched ancestor dirs on APFS, and watchMounts closes started watchers on multi-mount startup failure", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r18-a-"));
+    let handle = null;
+    try {
+      const up = path.join(root, "up");
+      const app = path.join(root, "app");
+      initGitRepo(up);
+      initGitRepo(app);
+      fs.mkdirSync(path.join(up, "src/Components/Sub"), { recursive: true });
+      fs.writeFileSync(path.join(up, "src/Components/Sub/a.ts"), "export const a = 1;\n");
+      git(["add", "."], up);
+      git(["commit", "-m", "v1"], up);
+      addMount(app, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui" });
+
+      if (process.platform === "darwin" || process.platform === "win32") {
+        // P0-1 (pull): empty subdir `Components/empty/` blocks rename cleanly without mutating disk!
+        fs.mkdirSync(path.join(app, "vendor/ui/Components/empty"), { recursive: true });
+        git(["mv", "src/Components", "src/_c"], up);
+        git(["mv", "src/_c", "src/components"], up);
+        git(["mv", "src/components/Sub", "src/components/_s"], up);
+        git(["mv", "src/components/_s", "src/components/sub"], up);
+        fs.writeFileSync(path.join(up, "src/components/sub/a.ts"), "export const a = 2;\n");
+        git(["add", "-A"], up);
+        git(["commit", "-m", "v2"], up);
+
+        const p1 = pullMount(app, "ui")[0];
+        assert.ok(p1.conflicts.includes("components/sub/a.ts"));
+        assert.ok(fs.readdirSync(path.join(app, "vendor/ui/Components")).includes("Sub"), "Sub/ must NOT be renamed while blocked!");
+        const p2 = pullMount(app, "ui")[0];
+        assert.ok(p2.conflicts.includes("components/sub/a.ts"), "Pull 2 must STILL report conflict while empty/ exists!");
+
+        // P1-1: brand-new upstream file under `components/new.ts` must NOT silently write into `Components/new.ts`!
+        fs.writeFileSync(path.join(up, "src/components/new.ts"), "export const n = 1;\n");
+        git(["add", "."], up);
+        git(["commit", "-m", "v3"], up);
+        const p3 = pullMount(app, "ui")[0];
+        assert.ok(p3.conflicts.includes("components/new.ts"));
+        assert.equal(fs.existsSync(path.join(app, "vendor/ui/Components/new.ts")), false);
+
+        // Remove empty/ blocker -> watch/pull recovers cleanly!
+        fs.rmdirSync(path.join(app, "vendor/ui/Components/empty"));
+        const p4 = pullMount(app, "ui")[0];
+        assert.deepEqual(p4.conflicts, []);
+        assert.equal(checkMounts(app, { mountName: "ui" })[0].state, "in-sync");
+
+        // P0-1 (push): empty subdir in upstream blocks direct case-rename atomically without mutating git index!
+        fs.mkdirSync(path.join(up, "src/components/empty"), { recursive: true });
+        fs.renameSync(path.join(app, "vendor/ui/components"), path.join(app, "vendor/ui/_c"));
+        fs.renameSync(path.join(app, "vendor/ui/_c"), path.join(app, "vendor/ui/Components"));
+        assert.throws(() => pushMount(app, "ui", { commitMessage: "push blocked" }), /case-only directory rename/i);
+        assert.equal(git(["status", "--porcelain"], up), "", "upstream git index must remain 100% clean on rejected push");
+        fs.rmdirSync(path.join(up, "src/components/empty"));
+        fs.renameSync(path.join(app, "vendor/ui/Components"), path.join(app, "vendor/ui/_c"));
+        fs.renameSync(path.join(app, "vendor/ui/_c"), path.join(app, "vendor/ui/components"));
+      }
+
+      // P1-4: watchMounts cleans up mount 1's interval/watcher when mount 2 fails during startup!
+      const up2 = path.join(root, "up2");
+      initGitRepo(up2);
+      fs.mkdirSync(path.join(up2, "src"), { recursive: true });
+      fs.writeFileSync(path.join(up2, "src/b.ts"), "export const b = 1;\n");
+      git(["add", "."], up2);
+      git(["commit", "-m", "init"], up2);
+      addMount(app, { name: "m2", repo: "acme/up2", local: "../up2", from: "src", to: "vendor/m2" });
+      fs.rmSync(path.join(up2, "src"), { recursive: true, force: true });
+
+      const leakedEvents = [];
+      assert.throws(
+        () => watchMounts(app, { pollIntervalMs: 40, onEvent: (ev) => leakedEvents.push(ev) }),
+        /Source directory does not exist/,
+      );
+      fs.writeFileSync(path.join(up, "src/components/sub/a.ts"), "export const a = 999;\n");
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(leakedEvents.some((e) => e.type === "synced"), false, "mount 1 watcher must be closed when mount 2 fails!");
+    } finally {
+      handle?.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R18-P0-2, P1-2 & P1-3: direct local --repo detects master default branch, case-changing File<->Dir pushes succeed without --force, and multi-@ SSH hostnames are rejected", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r18-b-"));
+    try {
+      // P2: multi-@ SSH URL with leading-dash hostname blocked
+      assert.throws(
+        () => addMount(root, { name: "badssh", repo: "ssh://a@b@-V/repo", from: "src", to: "vendor/x" }),
+        /Unsafe SSH hostname/,
+      );
+
+      // P1-3: direct local path in `--repo` detects `master` branch locally without hitting GitHub!
+      const upMaster = path.join(root, "up-master");
+      const appMaster = path.join(root, "app-master");
+      initGitRepo(upMaster, "master");
+      initGitRepo(appMaster);
+      fs.mkdirSync(path.join(upMaster, "src"), { recursive: true });
+      fs.writeFileSync(path.join(upMaster, "src/Foo"), "file-v1\n");
+      git(["add", "."], upMaster);
+      git(["commit", "-m", "init-master"], upMaster);
+
+      addMount(appMaster, { name: "ui", repo: upMaster, from: "src", to: "vendor/ui" });
+      assert.equal(readManifest(appMaster).mounts.ui.ref, "master");
+
+      // P1-2 (File -> Dir with case change: Foo -> foo/bar.ts) without --force!
+      fs.unlinkSync(path.join(appMaster, "vendor/ui/Foo"));
+      fs.mkdirSync(path.join(appMaster, "vendor/ui/foo"), { recursive: true });
+      fs.writeFileSync(path.join(appMaster, "vendor/ui/foo/bar.ts"), "export const bar = 1;\n");
+      pushMount(appMaster, "ui", { commitMessage: "file-to-dir" });
+      assert.ok(fs.existsSync(path.join(upMaster, "src/foo/bar.ts")));
+
+      // P1-2 (Dir -> File with case change: foo/bar.ts -> Foo) without --force!
+      fs.rmSync(path.join(appMaster, "vendor/ui/foo"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(appMaster, "vendor/ui/Foo"), "back-to-file\n");
+      pushMount(appMaster, "ui", { commitMessage: "dir-to-file" });
+      assert.ok(fs.lstatSync(path.join(upMaster, "src/Foo")).isFile());
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

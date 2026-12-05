@@ -292,13 +292,17 @@ export function findDirCaseBlocker(rootDir, oldRel, newRel, vacatingSet) {
     // Detect case-insensitive collision on this exact directory with zero writes:
     if (!fs.existsSync(path.join(rootDir, newDirRel))) continue;
 
-    // Walk all entries under oldDirRel (including hidden/untracked/excluded files & symlinks)
+    // Walk all entries under oldDirRel (including hidden/untracked/excluded files, empty subdirs, and symlinks)
     const walkCheck = (dirAbs, prefixRel) => {
       let entries;
       try {
         entries = fs.readdirSync(dirAbs, { withFileTypes: true });
       } catch {
         return null;
+      }
+      if (entries.length === 0) {
+        // An empty subdirectory will not be removed by removeEmptyParents() climbing moved files' own parents!
+        return prefixRel;
       }
       for (const e of entries) {
         const rel = `${prefixRel}/${e.name}`;
@@ -314,6 +318,25 @@ export function findDirCaseBlocker(rootDir, oldRel, newRel, vacatingSet) {
     };
     const blocker = walkCheck(path.join(rootDir, oldDirRel), oldDirRel);
     if (blocker) return blocker;
+  }
+  return null;
+}
+
+/**
+ * Checks whether any ancestor directory of `rel` already exists on disk with different casing
+ * on a case-insensitive filesystem (e.g. `Components/` exists when writing `components/new.ts`).
+ * Returns the conflicting on-disk directory relative path or `null`.
+ */
+export function findMismatchedAncestorDir(rootDir, rel) {
+  const segs = rel.replace(/\\/g, "/").split("/").filter(Boolean);
+  for (let i = 0; i < segs.length - 1; i++) {
+    const dirRel = segs.slice(0, i + 1).join("/");
+    if (exactPathExists(rootDir, dirRel)) continue;
+    const absDir = path.join(rootDir, dirRel);
+    if (fs.existsSync(absDir)) {
+      const actual = findCaseInsensitiveMatch(rootDir, dirRel);
+      if (actual && actual !== dirRel) return actual;
+    }
   }
   return null;
 }
