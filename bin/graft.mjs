@@ -1,46 +1,152 @@
 #!/usr/bin/env node
 
-import { addMount, checkMounts, pullMount, pushMount, watchMounts } from "../src/index.mjs";
+import {
+  addMount,
+  checkMounts,
+  doctorMounts,
+  findProjectRoot,
+  linkRepo,
+  listLinks,
+  pullMount,
+  pushMount,
+  removeMount,
+  unlinkRepo,
+  watchMounts,
+} from "../src/index.mjs";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 function printHelp() {
   console.log(`graft v${VERSION} - Source-synced vendoring across Git repos
 
 Usage:
-  graft add <name> --repo <owner/repo> --from <path> --to <path> [--local <dir>] [--ref <branch>] [--exclude <glob>] [--no-header]
-  graft pull [name] [--force] [--no-fetch]
-  graft push [name] [--branch <name>] [--commit <msg>] [--dry-run]
-  graft watch [name] [--force]
-  graft check [name] [--json] [--fetch]
-  graft status [name] [--json]
+  graft add <name> --repo <owner/repo> --from <path> --to <path> [--local <dir>] [--ref <branch|tag|sha>] [--include <glob>] [--exclude <glob>] [--no-header] [--from-local] [--save-local] [--force]
+  graft remove <name> [--delete-files]
+  graft pull [name] [--force] [--no-fetch] [--from-local] [--local <dir>]
+  graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--dry-run] [--local <dir>]
+  graft watch [name] [--force] [--poll [ms]] [--update-manifest] [--local <dir>]
+  graft check [name] [--json] [--fetch] [--from-local] [--local <dir>]
+  graft status [name] [--json] [--fetch] [--from-local] [--local <dir>]
+  graft link <repo-or-mount> <local-path> [--project]
+  graft unlink <repo-or-mount> [--project]
+  graft links [--json]
+  graft doctor [--fetch] [--json]
+
+Global options:
+  --cwd <dir>     Run as if invoked in <dir> (default: auto-detect nearest graft.json / Git root)
+  -v, --version   Print version
+  -h, --help      Print help
 
 Examples:
-  graft add ui-kit --repo acme/design-system --local ../design-system --from packages/ui/src --to src/vendor/ui-kit
+  graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit
+  graft link acme/design-system ~/code/design-system
   graft watch
   graft pull
-  graft push --branch graft/fix-composer --commit "fix(composer): polish keyboard transition"
-  graft check --json`);
+  graft push ui-kit --branch graft/fix-composer --commit "fix(ui): polish keyboard" --remote
+  graft check --json
+  graft doctor`);
 }
+
+const BOOLEAN_FLAGS = new Set([
+  "version",
+  "help",
+  "force",
+  "no-fetch",
+  "no-header",
+  "save-local",
+  "from-local",
+  "remote",
+  "dry-run",
+  "json",
+  "fetch",
+  "update-manifest",
+  "project",
+  "delete-files",
+]);
+
+const VALUE_FLAGS = new Set([
+  "cwd",
+  "repo",
+  "local",
+  "from",
+  "to",
+  "ref",
+  "include",
+  "exclude",
+  "branch",
+  "commit",
+]);
+
+const COMMAND_ALLOWED_FLAGS = {
+  add: new Set(["cwd", "repo", "local", "from", "to", "ref", "include", "exclude", "no-header", "save-local", "from-local", "force", "help"]),
+  remove: new Set(["cwd", "delete-files", "help"]),
+  rm: new Set(["cwd", "delete-files", "help"]),
+  pull: new Set(["cwd", "force", "no-fetch", "from-local", "local", "help"]),
+  push: new Set(["cwd", "branch", "commit", "remote", "dry-run", "local", "help"]),
+  upstream: new Set(["cwd", "branch", "commit", "remote", "dry-run", "local", "help"]),
+  watch: new Set(["cwd", "force", "poll", "update-manifest", "local", "help"]),
+  check: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
+  status: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
+  link: new Set(["cwd", "project", "help"]),
+  unlink: new Set(["cwd", "project", "help"]),
+  links: new Set(["cwd", "json", "help"]),
+  doctor: new Set(["cwd", "fetch", "json", "help"]),
+};
 
 function parseFlags(argv) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === "-v") {
+      flags.version = true;
+      continue;
+    }
+    if (arg === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (arg.startsWith("--")) {
-      const key = arg.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
-        flags[key] = true;
-      } else {
-        if (flags[key] !== undefined) {
-          flags[key] = Array.isArray(flags[key]) ? [...flags[key], next] : [flags[key], next];
-        } else {
-          flags[key] = next;
+      const eq = arg.indexOf("=");
+      if (eq !== -1) {
+        const key = arg.slice(2, eq);
+        const val = arg.slice(eq + 1);
+        if (VALUE_FLAGS.has(key) && val.length === 0) {
+          throw new Error(`Option --${key} requires a non-empty value.`);
         }
-        i += 1;
+        flags[key] = flags[key] !== undefined
+          ? (Array.isArray(flags[key]) ? [...flags[key], val] : [flags[key], val])
+          : val;
+        continue;
       }
+      const key = arg.slice(2);
+      if (BOOLEAN_FLAGS.has(key)) {
+        flags[key] = true;
+        continue;
+      }
+      if (VALUE_FLAGS.has(key)) {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--")) {
+          throw new Error(`Option --${key} requires a value.`);
+        }
+        flags[key] = flags[key] !== undefined
+          ? (Array.isArray(flags[key]) ? [...flags[key], next] : [flags[key], next])
+          : next;
+        i += 1;
+        continue;
+      }
+      if (key === "poll") {
+        const next = argv[i + 1];
+        if (next && /^\d+$/.test(next)) {
+          flags.poll = next;
+          i += 1;
+        } else {
+          flags.poll = true;
+        }
+        continue;
+      }
+      // Record unknown flag so command validator produces a crisp error
+      flags[key] = true;
     } else {
       positional.push(arg);
     }
@@ -48,15 +154,34 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
+function validateCommandFlags(cmd, flags) {
+  const allowed = COMMAND_ALLOWED_FLAGS[cmd];
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown option "--${key}" for \`graft ${cmd}\`. Run \`graft --help\` to see valid options.`);
+    }
+  }
+}
+
 function toArray(val) {
   if (!val || val === true) return undefined;
   return Array.isArray(val) ? val : [val];
 }
 
+function resolveCommandRoot(flags, { preferGitRoot = false } = {}) {
+  if (flags.cwd) {
+    const dir = String(flags.cwd);
+    const { hasManifest } = findProjectRoot(dir);
+    return { cwd: dir, hasManifest };
+  }
+  const { root, hasManifest } = findProjectRoot(process.cwd(), { preferGitRoot });
+  return { cwd: root, hasManifest };
+}
+
 function main() {
   const { positional, flags } = parseFlags(process.argv.slice(2));
   const cmd = positional[0];
-  const cwd = flags.cwd ? String(flags.cwd) : process.cwd();
 
   if (flags.version || cmd === "version") {
     console.log(VERSION);
@@ -67,37 +192,102 @@ function main() {
     process.exit(0);
   }
 
+  validateCommandFlags(cmd, flags);
+  const localOverride = typeof flags.local === "string" ? flags.local : null;
+
   if (cmd === "add") {
+    const { cwd } = resolveCommandRoot(flags, { preferGitRoot: true });
     const name = positional[1];
     const results = addMount(cwd, {
       name,
       repo: typeof flags.repo === "string" ? flags.repo : undefined,
-      local: typeof flags.local === "string" ? flags.local : undefined,
+      local: localOverride ?? undefined,
       from: typeof flags.from === "string" ? flags.from : undefined,
       to: typeof flags.to === "string" ? flags.to : undefined,
-      ref: typeof flags.ref === "string" ? flags.ref : "main",
+      ref: typeof flags.ref === "string" ? flags.ref : undefined,
       include: toArray(flags.include),
       exclude: toArray(flags.exclude),
       header: !flags["no-header"],
+      saveLocal: Boolean(flags["save-local"]),
+      fromLocal: Boolean(flags["from-local"]),
+      force: Boolean(flags.force),
     });
     for (const r of results) {
-      console.log(`graft add ${r.name}: ${r.updated.length} files synced @ ${r.commit.slice(0, 10)}`);
+      console.log(`graft add ${r.name}: ${r.updated.length} files synced @ ${r.commit.slice(0, 10)} (${r.resolvedVia})`);
+      if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
+    }
+    return;
+  }
+
+  if (cmd === "remove" || cmd === "rm") {
+    const { cwd } = resolveCommandRoot(flags);
+    const name = positional[1];
+    const res = removeMount(cwd, name, { deleteFiles: Boolean(flags["delete-files"]) });
+    console.log(
+      `graft remove ${res.name}: unregistered from graft.json${res.deletedFiles ? ` (${res.deletedFiles} files deleted)` : " (files kept in repo)"}`,
+    );
+    return;
+  }
+
+  if (cmd === "link") {
+    const { cwd } = resolveCommandRoot(flags);
+    const target = positional[1];
+    const localPath = positional[2];
+    const res = linkRepo(target, localPath, { cwd, projectLocal: Boolean(flags.project) });
+    console.log(`graft link [${res.scope}]: ${res.key} -> ${res.path}`);
+    if (res.warning) console.warn(`  WARN: ${res.warning}`);
+    return;
+  }
+
+  if (cmd === "unlink") {
+    const { cwd } = resolveCommandRoot(flags);
+    const target = positional[1];
+    const res = unlinkRepo(target, { cwd, projectLocal: Boolean(flags.project) });
+    console.log(`graft unlink [${res.scope}]: ${res.key} (${res.removed ? "removed" : "not found"})`);
+    return;
+  }
+
+  if (cmd === "links") {
+    const { cwd } = resolveCommandRoot(flags);
+    const res = listLinks({ cwd });
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(`Machine links (${res.configPath}):`);
+    if (res.machine.length === 0) console.log("  (none)");
+    for (const l of res.machine) {
+      console.log(`  ${l.repo} -> ${l.path}${l.exists ? "" : " [MISSING]"}`);
+    }
+    if (res.projectLocal.length > 0) {
+      console.log("Project-local links (.graft.local.json):");
+      for (const l of res.projectLocal) {
+        console.log(`  ${l.mount} -> ${l.path}${l.exists ? "" : " [MISSING]"}`);
+      }
     }
     return;
   }
 
   if (cmd === "pull") {
+    const { cwd, hasManifest } = resolveCommandRoot(flags);
+    if (!hasManifest) {
+      console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+      return;
+    }
     const name = positional[1];
     const results = pullMount(cwd, name, {
       fetchRemote: !flags["no-fetch"],
       force: Boolean(flags.force),
+      fromLocal: Boolean(flags["from-local"]),
+      localOverride,
     });
     let hasConflicts = false;
     for (const r of results) {
       if (r.conflicts.length > 0) hasConflicts = true;
       console.log(
-        `graft pull ${r.name} @ ${r.commit.slice(0, 10)}: updated=${r.updated.length} merged=${r.merged.length} conflicts=${r.conflicts.length} keptLocal=${r.keptLocal.length} removed=${r.removed.length}`,
+        `graft pull ${r.name} @ ${r.commit.slice(0, 10)} (${r.resolvedVia}): updated=${r.updated.length} merged=${r.merged.length} conflicts=${r.conflicts.length} keptLocal=${r.keptLocal.length} removed=${r.removed.length}`,
       );
+      if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
       for (const c of r.conflicts) {
         console.error(`  CONFLICT: ${c}`);
       }
@@ -107,42 +297,72 @@ function main() {
   }
 
   if (cmd === "push" || cmd === "upstream") {
+    const { cwd, hasManifest } = resolveCommandRoot(flags);
+    if (!hasManifest) {
+      console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+      return;
+    }
     const name = positional[1];
     const results = pushMount(cwd, name, {
       branch: typeof flags.branch === "string" ? flags.branch : null,
       commitMessage: typeof flags.commit === "string" ? flags.commit : null,
       dryRun: Boolean(flags["dry-run"]),
+      remote: Boolean(flags.remote),
+      localOverride,
     });
     for (const r of results) {
       const total = r.pushed.length + r.added.length + r.deleted.length;
       if (total === 0) {
         console.log(`graft push ${r.name}: nothing to push (in sync)`);
       } else {
-        console.log(
-          `graft push ${r.name}${r.dryRun ? " (dry-run)" : ""}: modified=${r.pushed.length} added=${r.added.length} deleted=${r.deleted.length}${r.branch ? ` branch=${r.branch}` : ""}`,
-        );
+        const parts = [
+          `modified=${r.pushed.length}`,
+          `added=${r.added.length}`,
+          `deleted=${r.deleted.length}`,
+        ];
+        if (r.branch) parts.push(`branch=${r.branch}`);
+        if (r.isolatedWorktree) parts.push("worktree=isolated");
+        if (r.remotePushed) parts.push("remote=pushed");
+        console.log(`graft push ${r.name}${r.dryRun ? " (dry-run)" : ""}: ${parts.join(" ")}`);
+        if (r.prUrl) console.log(`  open PR: ${r.prUrl}`);
       }
     }
     return;
   }
 
   if (cmd === "check" || cmd === "status") {
+    const { cwd, hasManifest } = resolveCommandRoot(flags);
+    if (!hasManifest) {
+      if (flags.json) {
+        console.log("[]");
+      } else {
+        console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+      }
+      return;
+    }
     const name = positional[1] ?? null;
     const report = checkMounts(cwd, {
       mountName: name,
       fetchRemote: Boolean(flags.fetch),
+      fromLocal: Boolean(flags["from-local"]),
+      localOverride,
     });
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
       for (const r of report) {
         console.log(
-          `${r.name}: ${r.state} (${r.to} <- ${r.repo}:${r.from}@${(r.lockedCommit || "none").slice(0, 8)})`,
+          `${r.name}: ${r.state} (${r.to} <- ${r.repo}:${r.from}@${(r.lockedCommit || "none").slice(0, 8)} via ${r.resolvedVia || "offline"})`,
         );
+        if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
+        if (r.sourceError) console.log(`  source error: ${r.sourceError}`);
+        if (r.localConflicted.length) console.log(`  local conflicted: ${r.localConflicted.join(", ")}`);
         if (r.localModified.length) console.log(`  local modified: ${r.localModified.join(", ")}`);
         if (r.localAdded.length) console.log(`  local added: ${r.localAdded.join(", ")}`);
+        if (r.localMissing.length) console.log(`  local missing: ${r.localMissing.join(", ")}`);
         if (r.upstreamChanged.length) console.log(`  upstream changed: ${r.upstreamChanged.join(", ")}`);
         if (r.upstreamAdded.length) console.log(`  upstream added: ${r.upstreamAdded.join(", ")}`);
+        if (r.upstreamDeleted.length) console.log(`  upstream deleted: ${r.upstreamDeleted.join(", ")}`);
       }
     }
     if (cmd === "check" && report.some((r) => r.state !== "in-sync")) {
@@ -151,14 +371,45 @@ function main() {
     return;
   }
 
+  if (cmd === "doctor") {
+    const { cwd } = resolveCommandRoot(flags);
+    const report = doctorMounts(cwd, { fetchRemote: Boolean(flags.fetch) });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(`graft doctor v${VERSION} (${report.environment.platform}/${report.environment.arch}, Node ${report.environment.node}, ${report.environment.git || "git MISSING"})`);
+      console.log(`Mounts: ${report.mounts.length} | Machine links: ${report.links.machine.length} | Project links: ${report.links.projectLocal.length}`);
+      for (const m of report.mounts) {
+        console.log(`  - ${m.name}: ${m.state} (via ${m.resolvedVia || "offline"}, ref=${m.ref})`);
+      }
+      for (const w of report.warnings) {
+        console.warn(`  WARN: ${w}`);
+      }
+      for (const e of report.errors) {
+        console.error(`  ERROR: ${e}`);
+      }
+      if (report.ok && report.warnings.length === 0) {
+        console.log("All checks passed.");
+      }
+    }
+    if (!report.ok) process.exit(1);
+    return;
+  }
+
   if (cmd === "watch") {
+    const { cwd } = resolveCommandRoot(flags);
     const name = positional[1] ?? null;
+    const pollIntervalMs =
+      flags.poll === true ? 350 : typeof flags.poll === "string" ? Math.max(50, Number(flags.poll) || 350) : 0;
     const handle = watchMounts(cwd, {
       mountName: name,
       force: Boolean(flags.force),
+      updateManifest: Boolean(flags["update-manifest"]),
+      pollIntervalMs,
+      localOverride,
       onEvent(ev) {
         if (ev.type === "watching") {
-          console.log(`graft watch [${ev.mount}]: ${ev.srcRoot} -> ${ev.dstRoot}`);
+          console.log(`graft watch [${ev.mount}] (${ev.mode}, via ${ev.resolvedVia}): ${ev.srcRoot} -> ${ev.dstRoot}`);
         } else if (ev.type === "synced") {
           console.log(`  synced [${ev.mount}] ${ev.file}`);
         } else if (ev.type === "removed") {
@@ -179,8 +430,7 @@ function main() {
     return;
   }
 
-  console.error(`Unknown command: ${cmd}`);
-  printHelp();
+  console.error(`Unknown command: ${cmd}. Run \`graft --help\` to see available commands.`);
   process.exit(1);
 }
 

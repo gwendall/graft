@@ -1,0 +1,215 @@
+export interface GraftMountConfig {
+  repo: string;
+  local?: string;
+  from: string;
+  to: string;
+  ref: string;
+  include?: string[];
+  exclude?: string[];
+  header: boolean;
+  commit?: string;
+  files: Record<string, string>;
+}
+
+export interface GraftManifest {
+  version: number;
+  mounts: Record<string, GraftMountConfig>;
+}
+
+export interface AddMountOptions {
+  name: string;
+  repo?: string;
+  local?: string;
+  from: string;
+  to: string;
+  ref?: string;
+  include?: string[];
+  exclude?: string[];
+  header?: boolean;
+  saveLocal?: boolean;
+  fromLocal?: boolean;
+  force?: boolean;
+}
+
+export interface PullMountOptions {
+  mountName?: string | null;
+  fetchRemote?: boolean;
+  force?: boolean;
+  fromLocal?: boolean;
+  localOverride?: string | null;
+}
+
+export interface PullMountResult {
+  name: string;
+  commit: string;
+  resolvedVia: string;
+  sourceNote: string | null;
+  updated: string[];
+  merged: string[];
+  conflicts: string[];
+  keptLocal: string[];
+  removed: string[];
+}
+
+export interface PushMountOptions {
+  mountName?: string | null;
+  branch?: string | null;
+  commitMessage?: string | null;
+  dryRun?: boolean;
+  remote?: boolean;
+  localOverride?: string | null;
+}
+
+export interface PushMountResult {
+  name: string;
+  dryRun?: boolean;
+  pushed: string[];
+  added: string[];
+  deleted: string[];
+  branch: string | null;
+  commit: string | null;
+  committed?: boolean;
+  remotePushed: boolean;
+  prUrl: string | null;
+  isolatedWorktree?: boolean;
+  pushedToTrackedRef?: boolean;
+  resolvedVia: string;
+}
+
+export interface CheckMountReport {
+  name: string;
+  state: "in-sync" | "behind" | "local-edits" | "diverged" | "conflicted" | "broken";
+  repo: string;
+  from: string;
+  to: string;
+  ref: string;
+  lockedCommit: string | null;
+  upstreamCommit: string | null;
+  sourceAvailable: boolean;
+  resolvedVia: string | null;
+  sourceNote: string | null;
+  sourceError: string | null;
+  localConflicted: string[];
+  localModified: string[];
+  localAdded: string[];
+  localMissing: string[];
+  upstreamChanged: string[];
+  upstreamAdded: string[];
+  upstreamDeleted: string[];
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  environment: {
+    node: string;
+    platform: string;
+    arch: string;
+    git: string | null;
+    hostname: string;
+  };
+  links: {
+    machine: Array<{ repo: string; path: string; exists: boolean }>;
+    projectLocal: Array<{ mount: string; path: string; raw: string; exists: boolean }>;
+    configPath: string;
+  };
+  mounts: Array<CheckMountReport & { localCheckoutWarning: string | null }>;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface WatchEvent {
+  type: "watching" | "synced" | "removed" | "skipped-dirty" | "error";
+  mount: string;
+  file?: string;
+  srcRoot?: string;
+  dstRoot?: string;
+  mode?: "fs" | "poll";
+  resolvedVia?: string;
+  error?: unknown;
+}
+
+export interface WatchOptions {
+  mountName?: string | null;
+  force?: boolean;
+  updateManifest?: boolean;
+  pollIntervalMs?: number;
+  localOverride?: string | null;
+  onEvent?: (event: WatchEvent) => void;
+}
+
+export const MANIFEST_FILENAME: "graft.json";
+export const LOCAL_LINKS_FILENAME: ".graft.local.json";
+
+export function addMount(cwd: string, opts: AddMountOptions): PullMountResult[];
+export function removeMount(
+  cwd: string,
+  mountName: string,
+  opts?: { deleteFiles?: boolean },
+): { name: string; to: string; deletedFiles: number };
+export function pullMount(cwd: string, mountName?: string | null, opts?: PullMountOptions): PullMountResult[];
+export function pullMount(cwd: string, opts: PullMountOptions): PullMountResult[];
+export function pushMount(cwd: string, mountName?: string | null, opts?: PushMountOptions): PushMountResult[];
+export function pushMount(cwd: string, opts: PushMountOptions): PushMountResult[];
+export function checkMounts(
+  cwd: string,
+  opts?: { mountName?: string | null; fetchRemote?: boolean; fromLocal?: boolean; localOverride?: string | null },
+): CheckMountReport[];
+export function doctorMounts(cwd: string, opts?: { fetchRemote?: boolean }): DoctorReport;
+export function watchMounts(cwd: string, opts?: WatchOptions): { close(): void };
+
+export function linkRepo(
+  repoOrMount: string,
+  localPath: string,
+  opts?: { cwd?: string; projectLocal?: boolean },
+): { scope: "machine" | "project-local"; key: string; path: string; warning?: string | null };
+export function unlinkRepo(
+  repoOrMount: string,
+  opts?: { cwd?: string; projectLocal?: boolean },
+): { scope: "machine" | "project-local"; key: string; removed: boolean };
+export function listLinks(opts?: { cwd?: string }): DoctorReport["links"];
+export function normalizeRepoKey(repoSpec: string): string;
+export function resolveLocalLink(
+  cwd: string,
+  mountName: string,
+  mount: Partial<GraftMountConfig>,
+  opts?: { localOverride?: string | null },
+): { dir: string; via: string } | null;
+
+export function readManifest(cwd: string): GraftManifest;
+export function writeManifest(cwd: string, manifest: GraftManifest): void;
+export function findProjectRoot(
+  startDir: string,
+  opts?: { preferGitRoot?: boolean },
+): { root: string; hasManifest: boolean };
+
+export function stampProvenanceHeader(
+  text: string,
+  relPath: string,
+  meta: { repo: string; sourceRelPath: string; commit: string },
+): string;
+export function stripProvenanceHeader(text: string, relPath: string): string;
+export function hashCanonicalBuffer(buf: Buffer, relPath: string): string;
+export function hasConflictMarkers(buf: Buffer): boolean;
+export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | null;
+export function walkFilteredFiles(rootDir: string, opts?: { include?: string[]; exclude?: string[] }): string[];
+export function matchesPatterns(relPath: string, include?: string[], exclude?: string[]): boolean;
+export function globToRegExp(pattern: string): RegExp;
+export function threeWayMerge(
+  baseText: string,
+  oursText: string,
+  theirsText: string,
+  labels?: { ours?: string; base?: string; theirs?: string },
+): { content: string; conflict: boolean };
+export function resolveSourceRepo(
+  cwd: string,
+  mount: Partial<GraftMountConfig>,
+  opts?: { mountName?: string; fetchRemote?: boolean; localOverride?: string | null },
+): { dir: string; isLocalCheckout: boolean; resolvedVia: string };
+export function expandRepoCandidates(repoSpec: string): string[];
+export function detectDefaultBranch(opts?: { localDir?: string | null; repoSpec?: string | null }): string;
+export function withCacheLock<T>(lockName: string, fn: () => T, opts?: { timeoutMs?: number; staleMs?: number }): T;
+export function withTempWorktree<T>(
+  repoDir: string,
+  opts: { ref?: string; branch?: string | null },
+  fn: (worktreeDir: string) => T,
+): T;

@@ -209,11 +209,23 @@ describe("graft end-to-end sync engine", () => {
 
       assert.deepEqual(pushed[0].pushed, ["hello.ts"]);
       assert.equal(pushed[0].branch, "graft/fix-greet");
-      assert.equal(git(["rev-parse", "--abbrev-ref", "HEAD"], master), "graft/fix-greet");
+      assert.equal(pushed[0].isolatedWorktree, true);
+      // Master's live checkout stays safely on `main` (never hijacked by worktree push!)
+      assert.equal(git(["rev-parse", "--abbrev-ref", "HEAD"], master), "main");
 
-      const masterContent = fs.readFileSync(path.join(master, "packages/ui/src/hello.ts"), "utf8");
-      assert.ok(masterContent.includes("Salut"));
-      assert.ok(!masterContent.includes("@graft-source"));
+      // The PR branch in master has the clean header-stripped commit
+      const branchContent = git(["show", "graft/fix-greet:packages/ui/src/hello.ts"], master);
+      assert.ok(branchContent.includes("Salut"));
+      assert.ok(!branchContent.includes("@graft-source"));
+
+      // Pulling before PR merge must NOT clobber the local fix!
+      const preMergePull = pullMount(consumer, "ui");
+      assert.deepEqual(preMergePull[0].keptLocal, ["hello.ts"]);
+      assert.ok(fs.readFileSync(localFile, "utf8").includes("Salut"));
+
+      // Once PR branch is merged into master/main, consumer fast-forwards cleanly to in-sync
+      git(["merge", "--ff-only", "graft/fix-greet"], master);
+      pullMount(consumer, "ui");
       assert.equal(checkMounts(consumer)[0].state, "in-sync");
     } finally {
       cleanup();

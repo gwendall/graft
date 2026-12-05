@@ -8,6 +8,34 @@ export function manifestPath(cwd) {
   return path.join(cwd, MANIFEST_FILENAME);
 }
 
+/**
+ * Walks up parent directories from `startDir` to locate the nearest `graft.json`
+ * (stopping at the Git repository root or filesystem root).
+ * Returns `{ root, hasManifest }` so nested subdirectory invocations work just like `git`/`npm`.
+ */
+export function findProjectRoot(startDir, { preferGitRoot = false } = {}) {
+  let cur = path.resolve(startDir);
+  let gitRoot = null;
+
+  while (true) {
+    if (fs.existsSync(path.join(cur, MANIFEST_FILENAME))) {
+      return { root: cur, hasManifest: true };
+    }
+    if (!gitRoot && fs.existsSync(path.join(cur, ".git"))) {
+      gitRoot = cur;
+      break;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  if (preferGitRoot && gitRoot) {
+    return { root: gitRoot, hasManifest: false };
+  }
+  return { root: path.resolve(startDir), hasManifest: false };
+}
+
 export function readManifest(cwd) {
   const fp = manifestPath(cwd);
   if (!fs.existsSync(fp)) {

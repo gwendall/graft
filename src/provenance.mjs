@@ -7,9 +7,13 @@ const HINT_PREFIX = "Synced by graft. Edit upstream or run `graft push` to send 
 const LINE_COMMENT_EXTS = new Set([
   ".ts", ".tsx", ".mts", ".cts",
   ".js", ".jsx", ".mjs", ".cjs",
-  ".scss", ".less",
+  ".scss", ".less", ".jsonc", ".prisma",
   ".swift", ".rs", ".go", ".java", ".kt", ".kts",
   ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".dart", ".zig",
+]);
+
+const DASH_COMMENT_EXTS = new Set([
+  ".sql", ".lua",
 ]);
 
 const BLOCK_COMMENT_EXTS = new Set([
@@ -17,16 +21,17 @@ const BLOCK_COMMENT_EXTS = new Set([
 ]);
 
 const HASH_COMMENT_EXTS = new Set([
-  ".py", ".sh", ".bash", ".zsh", ".rb", ".yml", ".yaml", ".toml", ".env",
+  ".py", ".sh", ".bash", ".zsh", ".rb", ".yml", ".yaml", ".toml", ".env", ".graphql", ".gql",
 ]);
 
 const HTML_COMMENT_EXTS = new Set([
-  ".md", ".mdx", ".html", ".htm", ".xml", ".svg",
+  ".md", ".mdx", ".html", ".htm", ".xml", ".svg", ".vue", ".svelte",
 ]);
 
 export function commentStyleForFile(relPath) {
   const ext = path.extname(relPath).toLowerCase();
   if (LINE_COMMENT_EXTS.has(ext)) return "line";
+  if (DASH_COMMENT_EXTS.has(ext)) return "dash";
   if (BLOCK_COMMENT_EXTS.has(ext)) return "block";
   if (HASH_COMMENT_EXTS.has(ext)) return "hash";
   if (HTML_COMMENT_EXTS.has(ext)) return "html";
@@ -55,6 +60,7 @@ function isProtectedPrologueLine(line, style) {
 
 function isMarkerLine(line, style) {
   if (style === "line") return line.startsWith(`// ${MARKER_PREFIX}`);
+  if (style === "dash") return line.startsWith(`-- ${MARKER_PREFIX}`);
   if (style === "block") return line.startsWith(`/* ${MARKER_PREFIX}`);
   if (style === "hash") return line.startsWith(`# ${MARKER_PREFIX}`);
   if (style === "html") return line.startsWith(`<!-- ${MARKER_PREFIX}`);
@@ -134,6 +140,8 @@ export function stampProvenanceHeader(text, relPath, meta) {
   let headerLines;
   if (style === "line") {
     headerLines = [`// ${MARKER_PREFIX}${sourceRef}`, `// ${HINT_PREFIX}`];
+  } else if (style === "dash") {
+    headerLines = [`-- ${MARKER_PREFIX}${sourceRef}`, `-- ${HINT_PREFIX}`];
   } else if (style === "block") {
     headerLines = [`/* ${MARKER_PREFIX}${sourceRef} */`, `/* ${HINT_PREFIX} */`];
   } else if (style === "hash") {
@@ -160,4 +168,16 @@ export function hashCanonicalBuffer(buf, relPath) {
     hash.update(clean, "utf8");
   }
   return `sha256:${hash.digest("hex")}`;
+}
+
+/**
+ * Returns true if a non-binary buffer contains unresolved Git 3-way conflict markers.
+ */
+export function hasConflictMarkers(buf) {
+  if (!buf || isBinaryBuffer(buf)) return false;
+  const text = buf.toString("utf8");
+  const hasStart = /^<{7}\s/m.test(text);
+  const hasSep = /^={7}\r?$/m.test(text);
+  const hasEnd = /^>{7}\s/m.test(text);
+  return hasStart && hasSep && hasEnd;
 }

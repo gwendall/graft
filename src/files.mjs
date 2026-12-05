@@ -12,8 +12,9 @@ const DEFAULT_EXCLUDES = [
 
 /**
  * Validates that `subPath` resolves strictly inside `rootDir` (blocks `../` traversal and NUL bytes).
+ * Set `allowRoot: true` only for `mount.from` when sharing an entire upstream repository (`.`).
  */
-export function assertSafeSubpath(rootDir, subPath, label = "path") {
+export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot = false } = {}) {
   if (typeof subPath !== "string" || subPath.trim().length === 0) {
     throw new Error(`Invalid ${label}: must be a non-empty relative path.`);
   }
@@ -26,6 +27,9 @@ export function assertSafeSubpath(rootDir, subPath, label = "path") {
   const base = path.resolve(rootDir);
   const resolved = path.resolve(base, subPath);
   const rel = path.relative(base, resolved);
+  if (rel === "" && allowRoot) {
+    return resolved;
+  }
   if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new Error(`Unsafe ${label} "${subPath}": escapes repository root.`);
   }

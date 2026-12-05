@@ -1,14 +1,19 @@
 {
   "name": "graft-sync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Graft shared source folders across Git repos. Zero symlinks, instant local watch, 3-way merge, bidirectional upstream push, and AI-agent provenance.",
   "license": "MIT",
   "type": "module",
   "bin": {
-    "graft": "./bin/graft.mjs"
+    "graft": "./bin/graft.mjs",
+    "graft-sync": "./bin/graft.mjs"
   },
+  "types": "./src/index.d.ts",
   "exports": {
-    ".": "./src/index.mjs"
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    }
   },
   "files": [
     "bin/",

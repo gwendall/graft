@@ -1,7 +1,7 @@
 # graft
 
 > **Share real source folders across Git repos.**  
-> No monorepo migration. No private npm registries. Zero symlinks. Instant local watch, real Git 3-way merge, bidirectional upstream push, and built-in AI-agent provenance.
+> No monorepo migration. No private npm registries. Zero symlinks. Machine-portable across laptops, teams, and CI. Instant local watch, real Git 3-way merge, worktree-isolated bidirectional push, and built-in AI-agent provenance.
 
 ---
 
@@ -20,7 +20,7 @@ Until now, you only had painful choices:
 
 **`graft` gives you a fifth option: Source-Synced Vendoring.**
 
-Think of it like **copy-paste that remembers where it came from, stays alive while you code, merges cleanly like Git, and flows in both directions**:
+Think of it like **copy-paste that remembers where it came from, stays alive while you code, merges cleanly like Git, works across any machine or team, and flows in both directions**:
 
 ```text
   upstream repo (acme/design-system)           consumer repo (acme/mobile-app)
@@ -32,16 +32,32 @@ Think of it like **copy-paste that remembers where it came from, stays alive whi
 
 - The files in your consumer repo are **100% ordinary, committed source files**.
 - **Zero lock-in:** delete `graft` tomorrow and every repo still compiles, bundles, and ships without changing a single line.
+- **Not tied to any machine:** all truth lives in Git (`graft.json` + real committed source files). Buy a new laptop, share with a 20-person team, or deploy in CI with zero machine setup.
 - **Language-agnostic:** works identically for TypeScript, React Native / Expo, Next.js, Vite, Swift, Rust, Python, Go, CSS, SQL, Markdown, or AI prompts.
 
 ---
 
-## Quick Start (5 Commands, Nothing Else)
+## Install (Zero Dependencies)
 
-Requires **Node.js >= 20** (or **Bun**) and **Git**. Zero runtime dependencies.
+Requires **Node.js >= 20** (or **Bun**) and **Git**.
 
 ```bash
-# 1. Graft a shared folder from an upstream repo into your current repo
+# Run directly without installing globally (once published to npm)
+npx graft-sync --help
+
+# Or install locally from source
+git clone https://github.com/gwendall/graft.git
+cd graft && npm link
+graft --version
+```
+
+---
+
+## Quick Start (6 Commands)
+
+```bash
+# 1. Graft a shared folder from an upstream repo into your consumer repo
+#    (`--local` is saved privately per-machine, never committed into graft.json!)
 graft add ui-kit \
   --repo acme/design-system \
   --local ../design-system \
@@ -49,87 +65,130 @@ graft add ui-kit \
   --to src/vendor/ui-kit \
   --exclude "**/*.test.*"
 
-# 2. Live-mirror upstream edits in < 50ms while you code locally (zero symlinks!)
+# 2. Link a local upstream checkout once per machine (works across all your consumer repos!)
+graft link acme/design-system ~/code/design-system
+
+# 3. Live-mirror upstream edits in < 50ms while you code locally (zero symlinks!)
 graft watch
 
-# 3. Pull upstream updates safely (real Git 3-way merge when both sides changed)
+# 4. Pull upstream updates safely (real Git 3-way merge when both sides changed)
 graft pull
 
-# 4. Fixed a bug inside your consumer app? Push the clean fix right back upstream!
-graft push ui-kit --branch graft/fix-composer --commit "fix(ui): smooth keyboard transition"
+# 5. Fixed a bug inside your consumer app? Push a clean PR branch right back upstream!
+#    (Runs in an isolated Git worktree - never hijacks your active branch or another agent!)
+graft push ui-kit --branch graft/fix-composer --commit "fix(ui): smooth keyboard" --remote
 
-# 5. Check drift in CI or AI-agent hooks (exit 0 = in-sync, exit 1 = drift)
+# 6. Audit drift & machine health (CI / AI-agent hooks)
 graft check --json
+graft doctor
 ```
+
+---
+
+## Multi-Machine, Laptop Migration & Team Workflows
+
+`graft` is explicitly engineered so nothing ever breaks when you switch computers, use 2+ machines side-by-side, work offline, or collaborate in a team:
+
+| Scenario | How `graft` handles it |
+|---|---|
+| **Buy a new laptop / migrate machines** | `git clone` your consumer repo -> it already compiles and runs without even installing `graft`. Optionally run `graft link <owner/repo> <path>` once on the new machine if you also cloned the upstream locally. |
+| **Two machines side-by-side** | Machine A commits & pushes `consumer-repo`; Machine B runs `git pull`. Zero machine paths in `graft.json`, deterministic sorted keys, zero noise. |
+| **Teammates with different folder layouts / OSes** | Machine paths live in `~/.config/graft/links.json` (`graft link`) or private `.graft.local.json` (auto-excluded via `.git/info/exclude`, never touching tracked `.gitignore`). Windows (`CRLF`) and macOS/Linux (`LF`) compute identical hashes. |
+| **Lightweight laptop / cloud sandbox (no local upstream clone)** | `graft pull` fetches via `~/.cache/graft` (with HTTPS <-> SSH auto-fallback). Even `graft push --branch ... --remote` works **without a local upstream clone** by pushing a clean PR branch straight to `origin`! |
+| **Multiple AI agents editing in parallel** | `graft pull` never accidentally pulls another agent's feature branch or uncommitted WIP (reads clean `ref` via an ephemeral worktree unless `--from-local` is passed). `graft push --branch` commits inside an isolated ephemeral worktree so your live upstream checkout is never touched. Shared Git cache access is protected by cross-process atomic locks. |
+| **Production stability (immutable pinning)** | Set `--ref v1.4.0` (Git tag) or `--ref <40-char-commit-sha>` to pin consumers to an immutable revision instead of tracking `main`. |
+| **Offline (airplane / train)** | Building consumer repos works 100% offline. `graft check`, `graft watch`, `graft pull --no-fetch`, and local `graft push` all work offline. |
+| **Docker / WSL2 / NFS / Syncthing** | Run `graft watch --poll` (or `--poll 500`) to use deterministic polling when OS filesystem watchers miss virtualized events. |
+
+### Local Source Resolution Priority
+For each mount, `graft` looks up the upstream repository in this exact order:
+1. CLI flag: `--local <path>`
+2. Environment variable: `GRAFT_LOCAL_<UPPER_SNAKE_MOUNT_NAME>` (e.g. `GRAFT_LOCAL_UI_KIT=/path/to/repo`)
+3. Project-local private override: `.graft.local.json` (automatically added to `.git/info/exclude`)
+4. Machine-global registry: `~/.config/graft/links.json` (managed via `graft link` / `graft unlink` / `graft links`)
+5. Legacy fallback: optional `local` field inside `graft.json` (if present and exists on disk)
+6. Remote Git cache: `${GRAFT_CACHE_DIR:-~/.cache/graft}/repos/<hash>` (supports `owner/repo`, `github:`, `gitlab:`, `bitbucket:`, full HTTPS/SSH/`file://` URLs, and `GRAFT_GIT_PROTOCOL=ssh|https`)
 
 ---
 
 ## Why Builders, Vibe-Coders, and AI Agents Love It
 
-- **You can read and edit everything right in your repo.** No hunting inside minified `node_modules/`. If an AI coding agent (Claude Code, Codex, Cursor, Windsurf, Antigravity) opens a grafted file in your app, the first 2 lines immediately tell it where the master lives and how to upstream fixes:
+- **You can read and edit everything right in your repo.** No hunting inside minified `node_modules/`. When an AI coding agent (Claude Code, Codex, Cursor, Windsurf, Antigravity) opens a grafted file, the first 2 lines immediately explain where the master lives and how to upstream fixes:
   ```ts
   // @graft-source acme/design-system:packages/ui/src/Composer.tsx@a1b2c3d4e5
   // Synced by graft. Edit upstream or run `graft push` to send local fixes upstream.
   ```
 - **Expo / React Native / Metro just works.** Unlike `npm link` or `pnpm link`, `graft watch` writes real atomic files with zero symlinks, so Metro Fast Refresh, EAS Build, Xcode, and Docker never break on duplicate `react` instances or out-of-root symlinks.
+- **Clean `git status` during live watch.** `graft watch` tracks synced hashes in memory without churning `graft.json` on every `Cmd+S` (pass `--update-manifest` if you want manifest updates on save).
 - **No private registry tokens in CI.** Vercel, Fly, EAS, and GitHub Actions build your consumer repo directly from its own Git tree with zero extra secrets.
-- **Fixes never get trapped in one app.** Found a bug while testing on your phone in Repo B? Fix it right there, test it live, then run `graft push --branch graft/fix-bug` to send the exact clean fix (with provenance headers stripped automatically) back to Repo A.
 
 ---
 
 ## Why Senior Engineers Respect the Architecture
 
-`graft` is intentionally tiny (~600 lines of zero-dependency ESM) and engineered around five strict invariants:
+`graft` is intentionally small (zero runtime dependencies, pure ESM) and built around strict invariants:
 
-### 1. Canonical Header-Stripped Hashing (Zero Provenance Noise)
-Every file's hash in `graft.json` is computed over its **canonical body** (provenance header stripped, `CRLF` normalized to `LF`).
-- Updating the upstream commit SHA in `@graft-source` **never** creates phantom diffs or merge conflicts.
-- Windows (`CRLF`) and macOS/Linux (`LF`) checkouts compute the exact same hash (`in-sync`).
-- `graft push` strips provenance headers automatically before writing back to the upstream repo so master stays spotless.
+1. **Canonical Header-Stripped Hashing:** Every file hash in `graft.json` is computed over its canonical body (provenance header stripped, `CRLF` normalized to `LF`). Updating commit SHAs in headers never creates phantom diffs or conflicts.
+2. **Real Git 3-Way Merge + Deep Ancestor Recovery:** When both local and upstream changed a file, `graft pull` retrieves the true common ancestor (`git show <lockedCommit>:<path>`) and runs `git merge-file -p`. Even if a shallow cache (`--depth 20`) is 100+ commits behind, `graft` automatically fetches the missing ancestor commit (`git fetch --depth 1 origin <lockedCommit>` or `--unshallow`) before merging. Conflicts emit standard `<<<<<<< / ======= / >>>>>>>` markers and exit with code `2`.
+3. **Worktree-Isolated `graft push` & Unmerged-PR Safety:** Pushing to a feature/PR branch (`--branch graft/fix`) runs in an ephemeral Git worktree (leaving your main checkout undisturbed) AND keeps `graft.json` locked to your tracked `ref` (`main`) until the PR actually merges, so an intermediate `graft pull` never clobbers your pending fix.
+4. **Syntax-Aware & Prologue-Preserving Stamping:** Uses `//` (TS/JS/Swift/Rust/Go/Java/Kotlin/C/Dart/Zig/Prisma/JSONC), `-- ` (SQL/Lua), `/* */` (`.css`, preserving `@charset`), `#` (Python/Shell/Ruby/YAML/TOML/GraphQL, preserving `#!/usr/bin/env`), and `<!-- -->` (HTML/XML/SVG/Markdown/Vue/Svelte, preserving `<?xml?>` and `<!DOCTYPE>`). Never touches `.json`, empty files, or binaries; preserves UTF-8 BOM and POSIX `+x` executable bits.
+5. **Security & Concurrency Guards:** Strict path-traversal validation (`../`, absolute paths, NUL bytes), overlapping `mount.to` rejection, symlink skipping, atomic temp+rename writes (with Windows lock-safe fallback), and cross-process atomic cache locking.
 
-### 2. Real Git 3-Way Merging (`git merge-file`)
-When `graft pull` sees that **both** upstream and local changed a file since the locked commit in `graft.json`, it fetches the true common ancestor (`git show <lockedCommit>:<path>`) and runs `git merge-file -p`:
-- Non-overlapping edits merge automatically with zero friction.
-- True same-line conflicts write standard `<<<<<<< / ======= / >>>>>>>` markers and exit with code `2` so nothing is ever silently clobbered.
-- Files deleted upstream are only removed locally if untouched; locally modified files are preserved and reported in `keptLocal`.
-
-### 3. Syntax-Aware & Prologue-Preserving Stamping
-`graft` chooses the right comment syntax per file extension and never corrupts strict file prologues:
-- `//` for TS, JS, Swift, Rust, Go, Java, Kotlin, C/C++, SCSS, Dart, Zig
-- `/* ... */` for plain `.css` (preserving `@charset` on line 1)
-- `#` for Python, Shell, Ruby, YAML, TOML (preserving `#!/usr/bin/env ...` shebangs on line 1)
-- `<!-- ... -->` for HTML, XML, SVG, Markdown (preserving `<?xml ...?>` and `<!DOCTYPE ...>` on line 1)
-- **Untouched:** `.json`, 0-byte sentinel files, and binary files (PNG, WASM, fonts, etc.)
-- **Preserved:** UTF-8 BOM and POSIX executable bits (`+x`).
-
-### 4. Security & Filesystem Safety
-- Strict path-traversal validation (`assertSafeSubpath`) rejects `../`, absolute paths, and NUL bytes in both `from` and `to`.
-- Symlinks inside source trees are skipped safely (no infinite loops, no dangling-symlink crashes, no escaping repo root).
-- Atomic temp-file + rename writes (with Windows lock-safe fallback) prevent half-written files during hot-reload.
-
-### 5. Measured Speed (1,000-File Stress Eval)
+### Measured Speed (1,000-File Stress Eval)
 Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directories:
 
 | Operation | Node 22 (macOS) | Bun (macOS) |
 |---|---|---|
-| `graft add` (1,000 files + lockfile + headers) | **239 ms** | **212 ms** |
-| `graft check` (full SHA-256 drift audit) | **79 ms** | **56 ms** |
-| `graft pull` (10 upstream updates + 5 Git 3-way merges) | **397 ms** | **293 ms** |
-| `graft push` (5 local fixes upstream + commit) | **153 ms** | **119 ms** |
+| `graft add` (1,000 files + lockfile + headers) | **~414 ms** | **~513 ms** |
+| `graft check` (full SHA-256 drift audit) | **~216 ms** | **~185 ms** |
+| `graft pull` (10 upstream updates + 5 Git 3-way merges) | **~677 ms** | **~817 ms** |
+| `graft push` (5 local fixes upstream + commit) | **~202 ms** | **~310 ms** |
 
 ---
 
 ## How `graft` Compares
 
-| Approach | Real local files (zero bundler friction) | Instant local live-reload | Safe 3-way merge | Bidirectional fixes | AI-agent provenance | Zero lock-in |
-|---|---|---|---|---|---|---|
-| **Monorepo** | Yes | Yes | N/A | Yes | No | No |
-| **Private npm** | No (`node_modules`) | Slow (publish loop) | No | Hard | No | No |
-| **`git submodule`** | Awkward | No | Painful | Awkward | No | No |
-| **`git subtree`** | Yes | No | Yes | Clunky | No | Yes |
-| **`yalc`** | `node_modules` only | Yes | No | No | No | No |
-| **`shadcn` CLI** | Yes | No | No | No | No | Yes |
-| **`graft`** | **Yes** | **Yes (`watch`)** | **Yes (`pull`)** | **Yes (`push`)** | **Yes (`@graft-source`)** | **Yes** |
+| Approach | Real local files (zero bundler friction) | Instant local live-reload | Safe 3-way merge | Bidirectional fixes | Multi-machine & CI portable | AI-agent provenance | Zero lock-in |
+|---|---|---|---|---|---|---|---|
+| **Monorepo** | Yes | Yes | N/A | Yes | Yes | No | No |
+| **Private npm** | No (`node_modules`) | Slow (publish loop) | No | Hard | Needs tokens | No | No |
+| **`git submodule`** | Awkward | No | Painful | Awkward | Fragile | No | No |
+| **`git subtree`** | Yes | No | Yes | Clunky | Yes | No | Yes |
+| **`yalc`** | `node_modules` only | Yes | No | No | Local only | No | No |
+| **`shadcn` CLI** | Yes | No | No | No | Yes | No | Yes |
+| **`graft`** | **Yes** | **Yes (`watch`)** | **Yes (`pull`)** | **Yes (`push`)** | **Yes (`link` + remote)** | **Yes (`@graft-source`)** | **Yes** |
+
+---
+
+## Team Automation Recipe (GitHub Action Fan-Out)
+
+Want updates on `acme/design-system` to automatically open sync PRs in every consumer app? Drop this workflow in any consumer repo:
+
+```yaml
+name: Sync grafted sources
+on:
+  schedule:
+    - cron: "0 9 * * 1" # Weekly Monday morning (or trigger via repository_dispatch)
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx graft-sync pull
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/graft-sync
+          commit-message: "chore: sync grafted sources"
+          title: "chore: sync grafted sources"
+```
 
 ---
 
@@ -141,7 +200,6 @@ Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directori
   "mounts": {
     "ui-kit": {
       "repo": "acme/design-system",
-      "local": "../design-system",
       "from": "packages/ui/src",
       "to": "src/vendor/ui-kit",
       "ref": "main",
@@ -156,16 +214,40 @@ Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directori
 }
 ```
 
-- If `local` exists on disk, `graft` reads directly from your local sibling checkout (instant offline speed).
-- If `local` does not exist (CI or another teammate's machine), `graft` transparently clones and caches `repo` at `ref` in `~/.cache/graft/`.
+---
+
+## Programmatic JS / TypeScript API
+
+`graft-sync` ships full TypeScript declarations (`src/index.d.ts`) with zero runtime dependencies:
+
+```ts
+import {
+  addMount,
+  pullMount,
+  pushMount,
+  checkMounts,
+  doctorMounts,
+  watchMounts,
+  linkRepo,
+  removeMount,
+} from "graft-sync";
+
+addMount(cwd, { name: "ui-kit", repo: "acme/design-system", from: "packages/ui/src", to: "src/vendor/ui-kit" });
+pullMount(cwd, { mountName: "ui-kit" });
+pushMount(cwd, { mountName: "ui-kit", branch: "graft/fix-ui", commitMessage: "fix(ui): polish", remote: true });
+const report = checkMounts(cwd);
+const health = doctorMounts(cwd);
+const watcher = watchMounts(cwd, { pollIntervalMs: 350, onEvent: console.log });
+```
 
 ---
 
 ## Using `graft` with AI Coding Agents
 
-Drop [AGENTS.md](./AGENTS.md) or [SKILL.md](./SKILL.md) into your agent setup. Exit codes are deterministic for scripts and hooks:
+Drop [AGENTS.md](./AGENTS.md) or [SKILL.md](./SKILL.md) into your agent setup. Deterministic exit codes for scripts and hooks:
 - `graft check`: `0` = all mounts in sync, `1` = drift detected (`behind`, `local-edits`, or `diverged`)
-- `graft pull`: `0` = clean update/merge, `2` = merge conflict markers written for human/agent resolution
+- `graft pull`: `0` = clean update/merge, `2` = merge conflict markers written for resolution
+- `graft doctor`: `0` = healthy, `1` = structural error detected
 
 ---
 
@@ -174,7 +256,7 @@ Drop [AGENTS.md](./AGENTS.md) or [SKILL.md](./SKILL.md) into your agent setup. E
 Every commit is tested in GitHub Actions across **Ubuntu (Node 20, Node 22, Bun)**, **macOS (Node 22)**, and **Windows (Node 22)**:
 
 ```bash
-npm test            # Unit, security, cross-OS chaos, multi-consumer triangle, remote bare clone & CLI tests
+npm test            # Unit, security, cross-OS chaos, multi-machine, multi-agent, shallow 3-way, concurrency & CLI tests
 npm run eval:stress # 1,000-file scale & performance benchmark
 ```
 
