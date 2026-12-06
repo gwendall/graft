@@ -12,7 +12,7 @@ import {
   walkFilteredFiles,
   writeFileAtomic,
 } from "./files.mjs";
-import { getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
+import { getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isBareGitRepo, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
 import { readManifest, writeManifest } from "./manifest.mjs";
 import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.mjs";
 
@@ -77,6 +77,11 @@ export function watchMounts(
     if (!isLocalCheckout) {
       throw new Error(
         `Mount "${name}" has no local checkout linked on this machine. Run \`graft link ${name} <local-path>\` (or pass --local <path>) to use watch.`,
+      );
+    }
+    if (isBareGitRepo(srcRepoDir)) {
+      throw new Error(
+        `Mount "${name}" points to bare Git repository at ${srcRepoDir}. \`graft watch\` requires a checked-out working tree.`,
       );
     }
 
@@ -380,6 +385,7 @@ export function watchMounts(
         const expectedBlock = knownHashes.get(blockRel);
         if (force || (expectedBlock && blockHash === expectedBlock)) {
           fs.unlinkSync(exactBlockingPath);
+          removeEmptyParents(path.dirname(exactBlockingPath), dstRoot);
           knownHashes.delete(blockRel);
           lastSkippedKey.delete(blockRel);
           persistManifestIfRequested(blockRel, null, null, { removed: true });
@@ -475,6 +481,7 @@ export function watchMounts(
               }
             }
             fs.rmSync(actualDstPath, { recursive: true, force: true });
+            removeEmptyParents(path.dirname(actualDstPath), dstRoot);
           } else {
             const skipKey = `dir-conflict:${upHash}`;
             if (lastSkippedKey.get(rel) !== skipKey) {
@@ -584,10 +591,10 @@ export function watchMounts(
           }
         }
 
-        // Batch two-phase case-only renames FIRST across BOTH `lastSeenFiles` and existing `dstRoot` files
+        // Batch two-phase case-only renames FIRST across `lastSeenFiles`, `dstRoot` files, and tracked `knownHashes`
         // so multi-file directory case renames (`Components/*` -> `components/*`) work even if renamed before watch started!
         const dstExistingFiles = fs.existsSync(dstRoot) ? walkFilteredFiles(dstRoot, mount) : [];
-        const candidateOldFiles = new Set([...lastSeenFiles, ...dstExistingFiles]);
+        const candidateOldFiles = new Set([...lastSeenFiles, ...dstExistingFiles, ...knownHashes.keys()]);
         const batchCaseOldSet = new Set();
         const blockedCaseNewSet = new Set();
 
@@ -614,7 +621,7 @@ export function watchMounts(
         }
 
         const vacatingSet = new Set(preCandidates.map((c) => c.oldRel));
-        const deletionCandidates = new Set([...lastSeenFiles, ...lastSkippedKey.keys()]);
+        const deletionCandidates = new Set([...lastSeenFiles, ...lastSkippedKey.keys(), ...knownHashes.keys()]);
         for (const oldRel of deletionCandidates) {
           if (currentSet.has(oldRel) || vacatingSet.has(oldRel)) continue;
           if (!exactPathExists(dstRoot, oldRel)) continue;

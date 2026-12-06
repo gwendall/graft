@@ -174,12 +174,41 @@ export function isGitRepo(dir) {
   return Boolean(dir && fs.existsSync(dir) && runGit(["rev-parse", "--git-dir"], dir, { allowFailure: true }));
 }
 
+export function isBareGitRepo(dir) {
+  if (!dir || !fs.existsSync(dir)) return false;
+  return runGit(["rev-parse", "--is-bare-repository"], dir, { allowFailure: true }) === "true";
+}
+
 export function getRepoDirtyFiles(repoDir, subPath) {
-  const args = ["status", "--porcelain"];
+  if (isBareGitRepo(repoDir)) return [];
+  const args = ["-c", "core.quotepath=false", "status", "--porcelain"];
   if (subPath) args.push("--", subPath);
   const out = runGit(args, repoDir, { allowFailure: true });
   if (!out) return [];
   return out.split("\n").filter(Boolean);
+}
+
+/**
+ * Returns the subset of `repoPaths` (repo-relative POSIX paths) that are ignored by `.gitignore`
+ * (already-tracked paths in the Git index are automatically excluded by `git check-ignore`).
+ */
+export function findIgnoredRepoPaths(repoDir, repoPaths) {
+  const unique = [...new Set(repoPaths.filter(Boolean))];
+  if (unique.length === 0) return [];
+  const ignored = [];
+  const CHUNK = 100;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const chunk = unique.slice(i, i + CHUNK);
+    const out = runGit(["-c", "core.quotepath=false", "check-ignore", "--", ...chunk], repoDir, {
+      allowFailure: true,
+    });
+    if (out) {
+      for (const line of out.split(/\r?\n/)) {
+        if (line) ignored.push(line);
+      }
+    }
+  }
+  return ignored;
 }
 
 export function isCommitSha(ref) {

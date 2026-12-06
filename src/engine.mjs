@@ -21,6 +21,7 @@ import {
   detectRepoSlug,
   ensureCommitAvailable,
   fetchRemoteBranchIfExists,
+  findIgnoredRepoPaths,
   formatPrUrl,
   getCurrentBranch,
   getFileAtCommit,
@@ -31,6 +32,7 @@ import {
   getSourceCacheLockKey,
   hasRemote,
   isAncestorCommit,
+  isBareGitRepo,
   isGitRepo,
   resolveCommitAuthorEnv,
   resolveRefCommit,
@@ -149,10 +151,11 @@ function assertNoManifestOverlaps(manifest) {
 function inspectLocalCheckoutState(srcRepoDir, mount) {
   const ref = mount.ref || "main";
   const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+  const isBare = isBareGitRepo(srcRepoDir);
   const headCommit = getHeadCommit(srcRepoDir);
   const currentBranch = getCurrentBranch(srcRepoDir);
   const subPath = mount.from === "." ? undefined : mount.from;
-  const dirtyInFrom = getRepoDirtyFiles(srcRepoDir, subPath);
+  const dirtyInFrom = isBare ? [] : getRepoDirtyFiles(srcRepoDir, subPath);
   // Explicit branch-first precedence matching remote clone/fetch;
   // when origin/<ref> is strictly ahead of local <ref>, prefer origin/<ref> so multi-machine/remote pushes never regress!
   const localBranchCommit = resolveRefCommit(srcRepoDir, `refs/heads/${refBranch}`);
@@ -180,9 +183,11 @@ function inspectLocalCheckoutState(srcRepoDir, mount) {
             ? ref
             : null;
   const onExpectedRef =
-    (!originAheadOfLocal && currentBranch === refBranch) ||
-    (currentBranch === "HEAD" && Boolean(headCommit && refCommit && headCommit === refCommit));
+    !isBare &&
+    ((!originAheadOfLocal && currentBranch === refBranch) ||
+      (currentBranch === "HEAD" && Boolean(headCommit && refCommit && headCommit === refCommit)));
   return {
+    isBare,
     headCommit,
     currentBranch,
     dirtyInFrom,
@@ -192,20 +197,30 @@ function inspectLocalCheckoutState(srcRepoDir, mount) {
 }
 
 function withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, fromLocal = false }, fn) {
-  if (!isLocalCheckout || fromLocal || !isGitRepo(srcRepoDir)) {
+  if (!isLocalCheckout || !isGitRepo(srcRepoDir)) {
     return fn(srcRepoDir, null);
   }
 
   const state = inspectLocalCheckoutState(srcRepoDir, mount);
-  if (state.onExpectedRef && state.dirtyInFrom.length === 0) {
+  if (fromLocal) {
+    if (state.isBare) {
+      throw new Error(
+        `Cannot use --from-local on bare Git repository at ${srcRepoDir}: bare repositories have no working tree.`,
+      );
+    }
+    return fn(srcRepoDir, null);
+  }
+  if (!state.isBare && state.onExpectedRef && state.dirtyInFrom.length === 0) {
     return fn(srcRepoDir, null);
   }
 
   if (state.cleanRef) {
-    const reason = !state.onExpectedRef
-      ? `local checkout is on "${state.currentBranch || "detached HEAD"}"`
-      : `local checkout has uncommitted changes in "${mount.from}"`;
-    const note = `${reason}; read cleanly from Git ref "${state.cleanRef}" (pass --from-local to pull local WIP)`;
+    const reason = state.isBare
+      ? `local upstream at ${srcRepoDir} is a bare Git repository`
+      : !state.onExpectedRef
+        ? `local checkout is on "${state.currentBranch || "detached HEAD"}"`
+        : `local checkout has uncommitted changes in "${mount.from}"`;
+    const note = `${reason}; read cleanly from Git ref "${state.cleanRef}"${state.isBare ? "" : " (pass --from-local to pull local WIP)"}`;
     return withTempWorktree(srcRepoDir, { ref: state.cleanRef }, (wtDir) => fn(wtDir, note));
   }
 
@@ -385,10 +400,10 @@ export function removeMount(cwd, mountName, { deleteFiles = false } = {}) {
       for (const rel of Object.keys(mount.files ?? {})) {
         const fp = assertSafeSubpath(dstRoot, rel, "mount.files entry");
         assertNoSymlinkSegments(cwd, fp, "mount.files entry");
-        toUnlink.push(fp);
+        toUnlink.push({ rel, fp });
       }
-      for (const fp of toUnlink) {
-        if (fs.existsSync(fp) && fs.lstatSync(fp).isFile()) {
+      for (const { rel, fp } of toUnlink) {
+        if (exactPathExists(dstRoot, rel) && fs.lstatSync(fp).isFile()) {
           fs.unlinkSync(fp);
           removeEmptyParents(path.dirname(fp), dstRoot);
           removedFiles += 1;
@@ -563,12 +578,26 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               if (exactPathExists(dstRoot, newRel)) {
                 continue;
               }
-              // Never rename an unresolved conflicted file until the consumer resolves markers,
-              // so Pull 2 still finds the true 3-way merge ancestor under `oldRel` at `prevCommit`!
-              if (!force && hasConflictMarkers(fs.readFileSync(oldDst))) {
+              // Never rename an unresolved conflicted file or a binary file modified on both sides,
+              // so disk casing and graft.json stay aligned and Pull 2 still finds the true 3-way merge ancestor under `oldRel`!
+              const oldLocalBuf = fs.readFileSync(oldDst);
+              if (!force && hasConflictMarkers(oldLocalBuf)) {
                 blockedCaseRenames.set(newRel, oldRel);
                 caseRenamedOldPaths.add(oldRel);
                 continue;
+              }
+              if (!force) {
+                const newSrcPath = assertSafeSubpath(srcRoot, newRel, "source file");
+                const newUpBuf = fs.readFileSync(newSrcPath);
+                if (isBinaryBuffer(newUpBuf) || isBinaryBuffer(oldLocalBuf)) {
+                  const oldLocalHash = hashCanonicalBuffer(oldLocalBuf, oldRel, { stripHeader });
+                  const newUpHash = hashCanonicalBuffer(newUpBuf, newRel, { stripHeader });
+                  if (oldLocalHash !== newUpHash && oldLocalHash !== prevFiles[oldRel] && newUpHash !== prevFiles[oldRel]) {
+                    blockedCaseRenames.set(newRel, oldRel);
+                    caseRenamedOldPaths.add(oldRel);
+                    continue;
+                  }
+                }
               }
               caseRenamePlans.push({ oldRel, newRel, oldDst, newDst });
             } else {
@@ -739,6 +768,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             if (blockingFile) {
               if (force) {
                 fs.unlinkSync(blockingFile);
+                removeEmptyParents(path.dirname(blockingFile), dstRoot);
               } else {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
@@ -752,6 +782,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               const remaining = fs.readdirSync(dstPath);
               if (remaining.length === 0 || force) {
                 fs.rmSync(dstPath, { recursive: true, force: true });
+                removeEmptyParents(path.dirname(dstPath), dstRoot);
               } else {
                 conflicts.push(rel);
                 hasDeferredConflict = true;
@@ -1178,7 +1209,10 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     return o === n || n.startsWith(`${o}/`) || o.startsWith(`${n}/`);
   };
   let hasCaseIndexSwap = false;
+  const touchedRepoPaths = new Set();
+  const removedDirPrefixes = [];
   for (const rel of deleted) {
+    touchedRepoPaths.add(joinSourceRelPath(mount.from, rel));
     if (added.some((a) => isCaseCollisionSwap(rel, a.rel))) {
       hasCaseIndexSwap = true;
       if (upstreamIsGit) {
@@ -1196,8 +1230,9 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
 
   for (const [, existingCase] of forceCaseReplace) {
     hasCaseIndexSwap = true;
+    const oldRepoRel = joinSourceRelPath(mount.from, existingCase);
+    touchedRepoPaths.add(oldRepoRel);
     if (upstreamIsGit) {
-      const oldRepoRel = joinSourceRelPath(mount.from, existingCase);
       runGit(["rm", "--cached", "--ignore-unmatch", "--", oldRepoRel], targetRepoDir, { allowFailure: true });
     }
     const existingPath = assertSafeSubpath(targetRoot, existingCase, "upstream file");
@@ -1211,6 +1246,7 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
   for (const item of [...modified, ...added]) {
     const targetPath = assertSafeSubpath(targetRoot, item.rel, "upstream file");
     assertNoSymlinkSegments(targetRepoDir, targetPath, "upstream file");
+    touchedRepoPaths.add(joinSourceRelPath(mount.from, item.rel));
 
     // Guard File -> Dir swap when an ancestor upstream is still a regular file
     const blockingFile = findBlockingFileAncestor(targetRoot, targetPath);
@@ -1220,12 +1256,14 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
         const exactRelAnc = exactPathExists(targetRoot, rawRelAnc)
           ? rawRelAnc
           : findCaseInsensitiveMatch(targetRoot, rawRelAnc) || rawRelAnc;
+        const ancRepoRel = joinSourceRelPath(mount.from, exactRelAnc);
+        touchedRepoPaths.add(ancRepoRel);
         hasCaseIndexSwap = true;
         if (upstreamIsGit) {
-          const ancRepoRel = joinSourceRelPath(mount.from, exactRelAnc);
           runGit(["rm", "--cached", "--ignore-unmatch", "--", ancRepoRel], targetRepoDir, { allowFailure: true });
         }
         fs.unlinkSync(blockingFile);
+        removeEmptyParents(path.dirname(blockingFile), targetRoot);
       } else {
         const relAnc = path.relative(targetRoot, blockingFile).replace(/\\/g, "/");
         throw new Error(
@@ -1242,15 +1280,17 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
           const exactDirRel = exactPathExists(targetRoot, item.rel)
             ? item.rel
             : findCaseInsensitiveMatch(targetRoot, item.rel) || item.rel;
+          const dirRepoRel = joinSourceRelPath(mount.from, exactDirRel);
+          removedDirPrefixes.push(dirRepoRel);
           hasCaseIndexSwap = true;
           if (upstreamIsGit) {
-            const dirRepoRel = joinSourceRelPath(mount.from, exactDirRel);
             runGit(["rm", "-r", "--cached", "--ignore-unmatch", "--", dirRepoRel], targetRepoDir, {
               allowFailure: true,
             });
           }
         }
         fs.rmSync(targetPath, { recursive: true, force: true });
+        removeEmptyParents(path.dirname(targetPath), targetRoot);
       } else {
         throw new Error(
           `Cannot replace upstream directory "${item.rel}" with a regular file because it still contains files (e.g. "${remaining[0]}"). Remove them upstream or pass --force.`,
@@ -1270,7 +1310,34 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     }
   }
 
-  return { hasCaseRenames: caseRenamedOld.size > 0 || hasCaseIndexSwap };
+  return {
+    hasCaseRenames: caseRenamedOld.size > 0 || hasCaseIndexSwap,
+    touchedRepoPaths: [...touchedRepoPaths],
+    removedDirPrefixes,
+  };
+}
+
+function stageExactRepoPaths(repoDir, repoPaths) {
+  const unique = [...new Set(repoPaths.filter(Boolean))];
+  if (unique.length === 0) return;
+  const CHUNK = 100;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const chunk = unique.slice(i, i + CHUNK);
+    const tracked = new Set(
+      (runGit(["-c", "core.quotepath=false", "ls-files", "--", ...chunk], repoDir, { allowFailure: true }) ?? "")
+        .split(/\r?\n/)
+        .filter(Boolean),
+    );
+    const valid = chunk.filter((p) => tracked.has(p) || exactPathExists(repoDir, p));
+    if (valid.length > 0) {
+      runGit(["add", "-A", "--", ...valid], repoDir);
+    }
+  }
+}
+
+function isTouchedRepoPath(p, touchedSet, removedDirPrefixes) {
+  if (touchedSet.has(p)) return true;
+  return removedDirPrefixes.some((d) => p === d || p.startsWith(`${d}/`));
 }
 
 /**
@@ -1402,11 +1469,20 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     const effectiveCommitMsg =
       commitMessage || (wantRemotePush ? `graft(${name}): upstream local fixes` : null);
     const ref = mount.ref || "main";
+    const upstreamIsBare = upstreamIsGit && isBareGitRepo(srcRepoDir);
     const currentUpstreamBranch = upstreamIsGit ? getCurrentBranch(srcRepoDir) : null;
-    const branchAlreadyCheckedOutHere = Boolean(isLocalCheckout && branch && currentUpstreamBranch === branch);
+    const branchAlreadyCheckedOutHere = Boolean(
+      !upstreamIsBare && isLocalCheckout && branch && currentUpstreamBranch === branch,
+    );
     const useWorktree = Boolean(
       branch && (effectiveCommitMsg || wantRemotePush) && upstreamIsGit && !branchAlreadyCheckedOutHere,
     );
+
+    if (upstreamIsBare && !useWorktree) {
+      throw new Error(
+        `Cannot push directly into bare Git repository at ${srcRepoDir}. Pass --branch <name> --commit "<msg>" to push via an isolated worktree.`,
+      );
+    }
 
     // Pre-validate remote existence in Phase 1 (ensures --dry-run and multi-mount atomicity!)
     if (wantRemotePush && upstreamIsGit && !hasRemote(srcRepoDir, "origin")) {
@@ -1475,19 +1551,34 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               );
             }));
         if (willHaveCaseRenames) {
-          const normFrom = normalizePosixRel(mount.from);
-          const cleanFromPrefix = normFrom === "." ? "" : `${normFrom}/`;
-          const allStaged = (runGit(["diff", "--cached", "--name-only"], srcRepoDir, { allowFailure: true }) ?? "")
+          const plannedTouched = new Set([
+            ...modified.map((i) => joinSourceRelPath(mount.from, i.rel)),
+            ...added.map((i) => joinSourceRelPath(mount.from, i.rel)),
+            ...deleted.map((r) => joinSourceRelPath(mount.from, r)),
+          ]);
+          const allStaged = (
+            runGit(["-c", "core.quotepath=false", "diff", "--cached", "--name-only"], srcRepoDir, {
+              allowFailure: true,
+            }) ?? ""
+          )
             .split(/\r?\n/)
             .filter(Boolean);
-          const unrelatedStaged = cleanFromPrefix
-            ? allStaged.filter((p) => !p.startsWith(cleanFromPrefix) && p !== normFrom)
-            : [];
+          const unrelatedStaged = allStaged.filter((p) => !plannedTouched.has(p));
           if (unrelatedStaged.length > 0) {
             throw new Error(
               `Cannot commit case-only renames in "${mount.from}" while unrelated files are staged (${unrelatedStaged.join(", ")}). Unstage them or push via an isolated PR branch (\`--branch graft/fix-${name} --commit "..."\`).`,
             );
           }
+        }
+        // Fail fast BEFORE mutating disk if upstream `.gitignore` blocks any newly pushed file on direct push!
+        const directIgnored = findIgnoredRepoPaths(
+          srcRepoDir,
+          [...modified, ...added].map((i) => joinSourceRelPath(mount.from, i.rel)),
+        );
+        if (directIgnored.length > 0) {
+          throw new Error(
+            `Cannot push file(s) ignored by upstream .gitignore: ${directIgnored.join(", ")}. Update upstream .gitignore or exclude them in graft.json.`,
+          );
         }
       }
     }
@@ -1687,6 +1778,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     const stripHeader = mount.header !== false;
 
     let nextCommit = getHeadCommit(srcRepoDir) || "local";
+    let didCommit = false;
     let remotePushed = false;
     let prUrl = null;
     const branchKey = branch ? `${path.resolve(srcRepoDir)}:${branch}` : null;
@@ -1695,19 +1787,29 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       const baseRef = (branchKey && advancedBranchBase.get(branchKey)) || worktreeBaseRef || "HEAD";
       withTempWorktree(srcRepoDir, { ref: baseRef, branch }, (wtDir) => {
         const wtSrcRoot = assertSafeSubpath(wtDir, mount.from, "mount.from", { allowRoot: true });
-        applyPushDelta(wtDir, wtSrcRoot, dstRoot, mount, modified, added, deleted, { upstreamIsGit: true, force });
-        const hasTrackedFrom =
-          fs.existsSync(wtSrcRoot) ||
-          (runGit(["ls-files", "--", mount.from], wtDir, { allowFailure: true }) ?? "").trim().length > 0;
-        if (hasTrackedFrom) {
-          runGit(["add", "--", mount.from], wtDir);
+        const { touchedRepoPaths } = applyPushDelta(wtDir, wtSrcRoot, dstRoot, mount, modified, added, deleted, {
+          upstreamIsGit: true,
+          force,
+        });
+        const wtIgnored = findIgnoredRepoPaths(
+          wtDir,
+          [...modified, ...added].map((i) => joinSourceRelPath(mount.from, i.rel)),
+        );
+        if (wtIgnored.length > 0) {
+          throw new Error(
+            `Cannot push file(s) ignored by upstream .gitignore: ${wtIgnored.join(", ")}. Update upstream .gitignore or exclude them in graft.json.`,
+          );
         }
-        const staged = hasTrackedFrom
-          ? runGit(["status", "--porcelain", "--", mount.from], wtDir, { allowFailure: true })
-          : "";
-        if (staged) {
+        stageExactRepoPaths(wtDir, touchedRepoPaths);
+        const stagedList = (
+          runGit(["-c", "core.quotepath=false", "diff", "--cached", "--name-only"], wtDir, { allowFailure: true }) ?? ""
+        )
+          .split(/\r?\n/)
+          .filter(Boolean);
+        if (stagedList.length > 0) {
           const authorEnv = resolveCommitAuthorEnv(wtDir, cwd);
           runGit(["commit", "-m", effectiveCommitMsg], wtDir, { env: authorEnv });
+          didCommit = true;
         }
         nextCommit = getHeadCommit(wtDir) || nextCommit;
         if (branchKey && nextCommit && nextCommit !== "local") {
@@ -1733,43 +1835,58 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
 
       const srcRoot = assertSafeSubpath(srcRepoDir, mount.from, "mount.from", { allowRoot: true });
-      const { hasCaseRenames } = applyPushDelta(srcRepoDir, srcRoot, dstRoot, mount, modified, added, deleted, {
-        upstreamIsGit,
-        force,
-      });
+      const { hasCaseRenames, touchedRepoPaths, removedDirPrefixes } = applyPushDelta(
+        srcRepoDir,
+        srcRoot,
+        dstRoot,
+        mount,
+        modified,
+        added,
+        deleted,
+        {
+          upstreamIsGit,
+          force,
+        },
+      );
 
       if (effectiveCommitMsg && upstreamIsGit) {
-        const hasTrackedFrom =
-          fs.existsSync(srcRoot) ||
-          (runGit(["ls-files", "--", mount.from], srcRepoDir, { allowFailure: true }) ?? "").trim().length > 0;
-        if (hasTrackedFrom) {
-          runGit(["add", "--", mount.from], srcRepoDir);
+        const directIgnored = findIgnoredRepoPaths(
+          srcRepoDir,
+          [...modified, ...added].map((i) => joinSourceRelPath(mount.from, i.rel)),
+        );
+        if (directIgnored.length > 0) {
+          throw new Error(
+            `Cannot push file(s) ignored by upstream .gitignore: ${directIgnored.join(", ")}. Update upstream .gitignore or exclude them in graft.json.`,
+          );
         }
-        const staged = hasTrackedFrom
-          ? runGit(["status", "--porcelain", "--", mount.from], srcRepoDir, { allowFailure: true })
-          : "";
-        if (staged) {
+        stageExactRepoPaths(srcRepoDir, touchedRepoPaths);
+        const touchedSet = new Set(touchedRepoPaths);
+        const allStaged = (
+          runGit(["-c", "core.quotepath=false", "diff", "--cached", "--name-only"], srcRepoDir, {
+            allowFailure: true,
+          }) ?? ""
+        )
+          .split(/\r?\n/)
+          .filter(Boolean);
+        const stagedTouched = allStaged.filter((p) => isTouchedRepoPath(p, touchedSet, removedDirPrefixes));
+        const unrelatedStaged = allStaged.filter((p) => !isTouchedRepoPath(p, touchedSet, removedDirPrefixes));
+        if (stagedTouched.length > 0) {
           const authorEnv = resolveCommitAuthorEnv(srcRepoDir, cwd);
-          if (hasCaseRenames) {
-            // `git commit --only` rebuilds an index from HEAD and fails with "will not add file alias" on APFS/NTFS case renames.
-            // Verify no unrelated files outside mount.from are staged, then commit the exact index safely.
-            const normFrom = normalizePosixRel(mount.from);
-            const cleanFromPrefix = normFrom === "." ? "" : `${normFrom}/`;
-            const allStaged = (runGit(["diff", "--cached", "--name-only"], srcRepoDir, { allowFailure: true }) ?? "")
-              .split(/\r?\n/)
-              .filter(Boolean);
-            const unrelatedStaged = cleanFromPrefix
-              ? allStaged.filter((p) => !p.startsWith(cleanFromPrefix) && p !== normFrom)
-              : [];
-            if (unrelatedStaged.length > 0) {
-              throw new Error(
-                `Cannot commit case-only renames in "${mount.from}" while unrelated files are staged (${unrelatedStaged.join(", ")}). Unstage them or push via an isolated PR branch (\`--branch graft/fix-${name} --commit "..."\`).`,
-              );
-            }
+          if (unrelatedStaged.length === 0) {
+            // Exact touched paths are the ONLY staged items in the index -> commits cleanly (including case renames & swaps)
+            // without ever sweeping in untracked/excluded files inside mount.from!
             runGit(["commit", "-m", effectiveCommitMsg], srcRepoDir, { env: authorEnv });
+            didCommit = true;
+          } else if (hasCaseRenames) {
+            throw new Error(
+              `Cannot commit case-only renames in "${mount.from}" while unrelated files are staged (${unrelatedStaged.join(", ")}). Unstage them or push via an isolated PR branch (\`--branch graft/fix-${name} --commit "..."\`).`,
+            );
           } else {
-            // Use --only -- <mount.from> so unrelated pre-staged files outside mount.from are NEVER swept into the graft commit!
-            runGit(["commit", "--only", "-m", effectiveCommitMsg, "--", mount.from], srcRepoDir, { env: authorEnv });
+            // Unrelated files are staged -> commit ONLY the exact graft-touched paths via `--only`!
+            runGit(["commit", "--only", "-m", effectiveCommitMsg, "--", ...stagedTouched], srcRepoDir, {
+              env: authorEnv,
+            });
+            didCommit = true;
           }
         }
         nextCommit = getHeadCommit(srcRepoDir) || nextCommit;
@@ -1788,9 +1905,9 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     const ref = mount.ref || "main";
     const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
     const pushedToTrackedRef = (!branch && currentUpstreamBranch === refBranch) || branch === refBranch;
-    const shouldUpdateLock = !upstreamIsGit || (pushedToTrackedRef && Boolean(effectiveCommitMsg));
+    const shouldUpdateLock = !upstreamIsGit || (pushedToTrackedRef && Boolean(effectiveCommitMsg) && didCommit);
 
-    if (branch && effectiveCommitMsg && upstreamIsGit && nextCommit && nextCommit !== "local") {
+    if (branch && effectiveCommitMsg && didCommit && upstreamIsGit && nextCommit && nextCommit !== "local") {
       recordPushedBranchCommit(cwd, name, branch, nextCommit);
     }
 
@@ -1812,7 +1929,16 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
       if (!upstreamIsGit || !mount.commit || mount.commit === upstreamHeadBeforePush) {
         mount.commit = nextCommit;
-        delete mount.fileCommits;
+        if (mount.fileCommits) {
+          const fc = Object.assign(Object.create(null), mount.fileCommits);
+          for (const item of [...modified, ...added]) delete fc[item.rel];
+          for (const rel of deleted) delete fc[rel];
+          for (const [k, v] of Object.entries(fc)) {
+            if (!Object.hasOwn(nextLocked, k) || v === nextCommit) delete fc[k];
+          }
+          if (Object.keys(fc).length > 0) mount.fileCommits = fc;
+          else delete mount.fileCommits;
+        }
       } else {
         const fc = Object.assign(Object.create(null), mount.fileCommits ?? {});
         for (const item of [...modified, ...added]) {
@@ -1840,7 +1966,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       deleted,
       branch: upstreamIsGit ? branch : null,
       commit: nextCommit,
-      committed: Boolean(effectiveCommitMsg && upstreamIsGit),
+      committed: didCommit,
       remotePushed,
       prUrl,
       isolatedWorktree: useWorktree,
