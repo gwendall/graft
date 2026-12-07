@@ -1923,7 +1923,7 @@ describe("blind-audit Round 10 regressions", () => {
       initGitRepo(consumer);
       addMount(consumer, { name: "ui", repo: bareUrl, from: "pkg", to: "vendor/ui" });
       const dstB = path.join(consumer, "vendor/ui/b.ts");
-      fs.writeFileSync(dstB, fs.readFileSync(dstB, "utf8").replace("c0", "b-fix"));
+      fs.writeFileSync(dstB, fs.readFileSync(dstB, "utf8").replace("'c0'", "'b-fix'"));
       pushMount(consumer, "ui", {
         branch: "graft/fix-b",
         commitMessage: "fix b",

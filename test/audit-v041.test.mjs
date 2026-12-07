@@ -82,10 +82,14 @@ describe("audit hardening regressions (security, reconcile, forked, globs, prove
       assert.throws(() => checkMounts(consumer), /Unsafe manifest "repo" local path/);
       assert.throws(() => pushMount(consumer, "ui"), /Unsafe manifest "repo" local path/);
 
-      // Relative traversal path in `repo` is also blocked!
+      // Relative traversal path, bare ".", "..", and Windows relative/UNC paths in `repo` are also blocked!
+      for (const badRepo of ["../outside-secret", "..", ".", ".\\outside-secret", "..\\outside-secret", "\\\\server\\share"]) {
+        tampered.mounts.ui.repo = badRepo;
+        fs.writeFileSync(manifestPath, JSON.stringify(tampered, null, 2));
+        assert.throws(() => pullMount(consumer, "ui"), /Unsafe manifest "repo" local path/, `expected block for ${badRepo}`);
+      }
       tampered.mounts.ui.repo = "../outside-secret";
       fs.writeFileSync(manifestPath, JSON.stringify(tampered, null, 2));
-      assert.throws(() => pullMount(consumer, "ui"), /Unsafe manifest "repo" local path/);
 
       // Doctor reports error (and warns about machine-specific repo path)
       const doc = doctorMounts(consumer);

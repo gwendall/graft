@@ -32,9 +32,14 @@ export function isLocalRepoPath(repoSpec) {
   if (typeof repoSpec !== "string") return false;
   const s = repoSpec.trim();
   return (
+    s === "." ||
+    s === ".." ||
     s.startsWith("/") ||
+    s.startsWith("\\") ||
     s.startsWith("./") ||
     s.startsWith("../") ||
+    s.startsWith(".\\") ||
+    s.startsWith("..\\") ||
     /^[a-zA-Z]:[\\/]/.test(s)
   );
 }

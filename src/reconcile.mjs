@@ -308,13 +308,17 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             ((pullRes.keptLocal?.length ?? 0) > 0 || (postCheck.upstreamDeleted?.length ?? 0) > 0)
           ) {
             hasConflicts = true;
+            const conflictFiles =
+              (postCheck.upstreamDeleted?.length ?? 0) > 0
+                ? [...postCheck.upstreamDeleted]
+                : [...(pullRes.keptLocal || [])];
             mountResults.push({
               ...base,
               finalState: postCheck.state,
               action: "conflict",
               reason: "modify/delete conflict (locally forked/modified file was deleted upstream)",
               pull: pullRes,
-              conflicts: [...new Set([...(pullRes.keptLocal || []), ...(postCheck.upstreamDeleted || [])])],
+              conflicts: conflictFiles,
             });
           } else {
             mountResults.push({

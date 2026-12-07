@@ -17,10 +17,10 @@ This FAQ answers the hardest architectural, positioning, security, and day-2 que
 The core idea (vendoring a source folder) is intentionally simple. The reason almost every internal bash/rsync script gets abandoned on day 60 is the **gnarly 20% of edge cases** `graft` handles out of the box with zero runtime dependencies:
 
 1. **Real Git 3-way merge instead of 1-way overwrites:** `vendir`, `shadcn`, and copy scripts clobber local changes on the next pull. `graft` fetches the true common ancestor commit (even past shallow clone boundaries) and runs `git merge-file` with standard conflict markers and deterministic exit code `2`.
-2. **Worktree-isolated bidirectional PR pushes (without `git subtree` history mess):** Fix a bug inside your consumer app and push a clean PR branch upstream — even without a local clone, and without touching your active branch or colliding with another developer/AI agent working in the upstream repo.
+2. **Worktree-isolated bidirectional PR pushes (without `git subtree` history mess):** Fix a bug inside your consumer app and push a clean PR branch upstream - even without a local clone, and without touching your active branch or colliding with another developer/AI agent working in the upstream repo.
 3. **Intentional per-file forks (`--fork`):** Consumer apps can permanently customize files like `theme.ts` while still receiving upstream bugfixes on other lines via 3-way merge, never pushing brand overrides upstream, and keeping `graft check` green in CI.
 4. **Cross-OS & filesystem hazards already solved:** Case-only renames (`Foo.ts` -> `foo.ts` and `Components/` -> `components/`) on macOS APFS / Windows NTFS, `File <-> Dir` swaps, CRLF vs LF canonical hashing & merge preservation, UTF-8 BOM, binary/non-UTF-8 protection, and `.gitignore` secret leak prevention on both consumer and upstream sides.
-5. **One manifest for both `<50ms` local dev (zero symlinks for Metro/Expo/Docker) AND gated CI reconciliation (`--verify`):** Internal tools usually solve either local dev OR CI sync — rarely both with a single portable lockfile, cross-process locking, and `@graft-source` provenance headers so AI coding agents know where the source of truth lives.
+5. **One manifest for both `<50ms` local dev (zero symlinks for Metro/Expo/Docker) AND gated CI reconciliation (`--verify`):** Internal tools usually solve either local dev OR CI sync - rarely both with a single portable lockfile, cross-process locking, and `@graft-source` provenance headers so AI coding agents know where the source of truth lives.
 
 ---
 

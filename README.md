@@ -1,6 +1,6 @@
 # graft
 
-> **Share real source folders across Git repos — over the network, in CI, or locally.**  
+> **Share real source folders across Git repos - over the network, in CI, or locally.**  
 > Works across GitHub, GitLab, Bitbucket, or any Git remote (HTTPS/SSH) with **zero local clone required**. No monorepo migration. No private npm registries. Zero symlinks. Real Git 3-way merge, worktree-isolated bidirectional PR pushes, intentional per-file forks, optional <50ms local watch, and built-in AI-agent provenance.
 
 <p>
@@ -8,20 +8,23 @@
     <img src="https://img.shields.io/badge/Cursor-Setup_with_AI-000000?style=flat&logo=cursor&logoColor=white" alt="Open in Cursor">
   </a>
   <a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fraw.githubusercontent.com%2Fgwendall%2Fgraft%2Fmain%2Fllms.txt%20and%20help%20me%20set%20up%20graft%20in%20my%20project.">
-    <img src="https://img.shields.io/badge/Claude-Ask_AI-D97757?style=flat&logo=anthropic&logoColor=white" alt="Ask Claude">
+    <img src="https://img.shields.io/badge/Claude-Setup_with_AI-D97757?style=flat&logo=anthropic&logoColor=white" alt="Ask Claude">
   </a>
   <a href="https://chatgpt.com/?q=Read%20https%3A%2F%2Fraw.githubusercontent.com%2Fgwendall%2Fgraft%2Fmain%2Fllms.txt%20and%20help%20me%20set%20up%20graft%20in%20my%20project.">
-    <img src="https://img.shields.io/badge/ChatGPT-Ask_AI-74aa9c?style=flat&logo=openai&logoColor=white" alt="Ask ChatGPT">
+    <img src="https://img.shields.io/badge/Codex-Setup_with_AI-10A37F?style=flat&logo=openai&logoColor=white" alt="Open in Codex / ChatGPT">
   </a>
   <a href="./llms.txt">
-    <img src="https://img.shields.io/badge/llms.txt-Agent_Guide-2563EB?style=flat" alt="llms.txt">
+    <img src="https://img.shields.io/badge/Antigravity-Agent_Guide-4285F4?style=flat&logo=google&logoColor=white" alt="Use with Google Antigravity">
+  </a>
+  <a href="./llms.txt">
+    <img src="https://img.shields.io/badge/llms.txt-Reference-2563EB?style=flat" alt="llms.txt">
   </a>
   <a href="./SKILL.md">
     <img src="https://img.shields.io/badge/SKILL.md-Agent_Skill-6D28D9?style=flat" alt="SKILL.md">
   </a>
 </p>
 
-**Using a coding agent (Claude Code, Codex, Cursor, Windsurf)?** Copy this prompt:
+**Using a coding agent (Claude Code, Codex, Antigravity, Cursor, Windsurf)?** Copy this prompt:
 
 ```text
 Read https://raw.githubusercontent.com/gwendall/graft/main/llms.txt and help me set up graft in this project.
@@ -54,7 +57,7 @@ Think of it like **vendoring that works across any Git remote, merges cleanly li
   └── Composer.tsx  ───── graft watch (<50ms, opt.) ─▶ └── Composer.tsx  (optional local link)
 ```
 
-- **Works 100% over the network:** `add`, `pull`, `push --branch ... --remote`, and `reconcile` talk straight to GitHub/GitLab/any Git remote over HTTPS/SSH — **you never need a local clone of the upstream repo**. Local linking (`graft link` + `graft watch`) is purely an optional dev-loop accelerator.
+- **Works 100% over the network:** `add`, `pull`, `push --branch ... --remote`, and `reconcile` talk straight to GitHub/GitLab/any Git remote over HTTPS/SSH - **you never need a local clone of the upstream repo**. Local linking (`graft link` + `graft watch`) is purely an optional dev-loop accelerator.
 - The files in your consumer repo are **100% ordinary, committed source files**.
 - **Zero lock-in:** delete `graft` tomorrow and every repo still compiles, bundles, and ships without changing a single line.
 - **Not tied to any machine:** all truth lives in Git (`graft.json` + real committed source files). Buy a new laptop, share with a 20-person team, or deploy in CI with zero machine setup.
@@ -243,7 +246,8 @@ jobs:
           git config --global user.name "graft-bot[bot]"
           git config --global user.email "graft-bot[bot]@users.noreply.github.com"
           git config --global url."https://x-access-token:${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
-      - run: npx graft-sync@0.4.0 reconcile --remote --json > reconcile.json
+      - run: npx --yes github:gwendall/graft reconcile --remote --json > reconcile.json
+        # Or once published on npm: npx graft-sync@0.4.0 reconcile --remote --json > reconcile.json
 ```
 
 ---

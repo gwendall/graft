@@ -1,6 +1,6 @@
 # graft
 
-> Network-first source-synced vendoring across Git repos (GitHub/GitLab/Bitbucket/SSH/HTTPS — zero local clone required). Share real source folders without monorepos, private npm registries, or symlinks. Machine-portable across laptops, teams, and CI, with real Git 3-way merge, worktree-isolated bidirectional PR pushes, intentional per-file forks, optional <50ms local watch, and AI-agent provenance headers.
+> Network-first source-synced vendoring across Git repos (GitHub/GitLab/Bitbucket/SSH/HTTPS - zero local clone required). Share real source folders without monorepos, private npm registries, or symlinks. Machine-portable across laptops, teams, and CI, with real Git 3-way merge, worktree-isolated bidirectional PR pushes, intentional per-file forks, optional <50ms local watch, and AI-agent provenance headers.
 
 ## Quick Facts
 
