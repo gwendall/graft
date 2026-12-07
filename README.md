@@ -71,13 +71,16 @@ Think of it like **vendoring that works across any Git remote, merges cleanly li
 Requires **Node.js >= 20** (or **Bun**) and **Git**.
 
 ```bash
-# Run directly without installing globally (once published to npm)
+# Run directly without installing globally
 npx graft-sync --help
+
+# Or install globally from npm
+npm install -g graft-sync
+graft --version
 
 # Or install locally from source
 git clone https://github.com/gwendall/graft.git
 cd graft && npm link
-graft --version
 ```
 
 ---

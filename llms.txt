@@ -11,20 +11,20 @@
 
 ## How to Run `graft`
 
-Run directly from GitHub with zero install:
+Run directly from npm with zero install:
 
 ```bash
-npx --yes github:gwendall/graft --help
+npx --yes graft-sync --help
 ```
 
-Or install globally from source for fast repeated use:
+Or install globally from npm for fast repeated use:
 
 ```bash
-git clone https://github.com/gwendall/graft.git /tmp/graft && npm --prefix /tmp/graft link
+npm install -g graft-sync
 graft --version
 ```
 
-(Once published on npm, `npx graft-sync` / `npm i -g graft-sync` also works.)
+(You can also run directly from GitHub via `npx --yes github:gwendall/graft --help`.)
 
 ## Agent Integration Playbook
 

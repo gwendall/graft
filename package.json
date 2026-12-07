@@ -2,7 +2,11 @@
   "name": "graft-sync",
   "version": "0.4.0",
   "description": "Network-first source-synced vendoring across Git repos (HTTPS/SSH, zero local clone needed). Real Git 3-way merge, worktree-isolated PR pushes, intentional forks, optional <50ms local watch, and AI-agent provenance.",
+  "author": "gwendall",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "graft": "./bin/graft.mjs",
