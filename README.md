@@ -34,6 +34,7 @@ Think of it like **copy-paste that remembers where it came from, stays alive whi
 - **Zero lock-in:** delete `graft` tomorrow and every repo still compiles, bundles, and ships without changing a single line.
 - **Not tied to any machine:** all truth lives in Git (`graft.json` + real committed source files). Buy a new laptop, share with a 20-person team, or deploy in CI with zero machine setup.
 - **Language-agnostic:** works identically for TypeScript, React Native / Expo, Next.js, Vite, Swift, Rust, Python, Go, CSS, SQL, Markdown, or AI prompts.
+- **Threat model, intentional forks & day-2 answers:** see [FAQ.md](./FAQ.md).
 
 ---
 
@@ -108,9 +109,10 @@ For each mount, `graft` looks up the upstream repository in this exact order:
 1. CLI flag: `--local <path>`
 2. Environment variable: `GRAFT_LOCAL_<UPPER_SNAKE_MOUNT_NAME>` (e.g. `GRAFT_LOCAL_UI_KIT=/path/to/repo`)
 3. Project-local private override: `.graft.local.json` (automatically added to `.git/info/exclude`)
-4. Machine-global registry: `~/.config/graft/links.json` (managed via `graft link` / `graft unlink` / `graft links`)
-5. Legacy fallback: optional `local` field inside `graft.json` (if present and exists on disk)
-6. Remote Git cache: `${GRAFT_CACHE_DIR:-~/.cache/graft}/repos/<hash>` (supports `owner/repo`, `github:`, `gitlab:`, `bitbucket:`, full HTTPS/SSH/`file://` URLs, and `GRAFT_GIT_PROTOCOL=ssh|https`)
+4. Machine-global registry: `$XDG_CONFIG_HOME/graft/links.json` or `~/.config/graft/links.json` (managed via `graft link` / `graft unlink` / `graft links`)
+5. Remote Git cache: `${GRAFT_CACHE_DIR:-~/.cache/graft}/repos/<hash>` (supports `owner/repo`, `github:`, `gitlab:`, `bitbucket:`, full HTTPS/SSH/`file://` URLs, and `GRAFT_GIT_PROTOCOL=ssh|https`)
+
+> Note: Committed `"local"` paths inside `graft.json` are blocked by default for security (prevents untrusted manifests from redirecting reads/writes to arbitrary host directories). See [FAQ.md](./FAQ.md).
 
 ---
 

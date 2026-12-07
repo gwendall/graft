@@ -71,10 +71,23 @@ const FORBIDDEN_MOUNT_NAMES = new Set([
   "hasOwnProperty",
 ]);
 
+const PROTECTED_BRANCH_NAMES = new Set(["main", "master"]);
+
+function isForkedFile(rel, mount) {
+  return Array.isArray(mount?.forked) && mount.forked.length > 0 && matchesPatterns(rel, mount.forked);
+}
+
 function assertValidMountName(name) {
-  if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) || FORBIDDEN_MOUNT_NAMES.has(name)) {
+  if (
+    typeof name !== "string" ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) ||
+    FORBIDDEN_MOUNT_NAMES.has(name) ||
+    name.includes("..") ||
+    name.endsWith(".") ||
+    name.endsWith(".lock")
+  ) {
     throw new Error(
-      `Invalid mount name "${String(name)}": use 1-64 characters (letters, digits, ".", "_", "-") starting with a letter or digit.`,
+      `Invalid mount name "${String(name)}": use 1-64 characters (letters, digits, ".", "_", "-") starting with a letter or digit, without "..", trailing ".", or ".lock".`,
     );
   }
 }
@@ -275,6 +288,8 @@ export function addMount(cwd, opts) {
     ref,
     include,
     exclude,
+    forked,
+    mode,
     header = true,
     saveLocal = false,
     fromLocal = false,
@@ -287,6 +302,9 @@ export function addMount(cwd, opts) {
   assertSafeSubpath(cwd, to, "mount.to");
   if (repo) assertSafeRepoSpec(repo);
   if (ref) assertSafeGitRef(ref);
+  if (mode !== undefined && mode !== "both" && mode !== "pull") {
+    throw new Error(`Invalid mount mode "${String(mode)}": expected "both" or "pull".`);
+  }
   if (
     typeof from !== "string" ||
     from.trim().length === 0 ||
@@ -357,6 +375,8 @@ export function addMount(cwd, opts) {
         ref: resolvedRef,
         ...(include && include.length > 0 ? { include } : {}),
         ...(exclude && exclude.length > 0 ? { exclude } : {}),
+        ...(forked && forked.length > 0 ? { forked } : {}),
+        ...(mode === "pull" || mode === "both" ? { mode } : {}),
         header,
         files: {},
       };
@@ -664,6 +684,12 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             // Step 2: Handle true upstream deletions BEFORE restoring case-renamed dirs so sibling deletions empty old dirs too!
             for (const rel of Object.keys(prevFiles)) {
               if (upstreamSet.has(rel) || caseRenamedOldPaths.has(rel)) continue;
+              // If user narrowed include/exclude in graft.json to release this file from sync,
+              // keep the local file untouched on disk and prune it cleanly from mount.files!
+              if (!matchesPatterns(rel, mount.include, mount.exclude)) {
+                keptLocal.push(rel);
+                continue;
+              }
               const dstPath = assertSafeSubpath(dstRoot, rel, "mount.files entry");
               assertNoSymlinkSegments(cwd, dstPath, "mount.files entry");
               if (!exactPathExists(dstRoot, rel)) {
@@ -1406,6 +1432,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     const conflicted = [];
 
     for (const rel of localRelFiles) {
+      if (isForkedFile(rel, mount)) continue;
       const dstPath = path.join(dstRoot, rel);
       const localBuf = fs.readFileSync(dstPath);
       if (hasConflictMarkers(localBuf)) {
@@ -1430,8 +1457,27 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       const trackedDst = assertSafeSubpath(dstRoot, rel, "mount.files entry");
       assertNoSymlinkSegments(cwd, trackedDst, "mount.files entry");
       if (!matchesPatterns(rel, mount.include, mount.exclude)) continue;
+      if (isForkedFile(rel, mount)) continue;
       if (!localSet.has(rel)) {
         deleted.push(rel);
+      }
+    }
+
+    if (mount.mode === "pull" && !force) {
+      throw new Error(
+        `Refusing to push mount "${name}": mount is configured as pull-only (mode: "pull") in graft.json. Change "mode" to "both" or pass --force to override.`,
+      );
+    }
+
+    if (isGitRepo(cwd) && (modified.length > 0 || added.length > 0)) {
+      const consumerIgnored = findIgnoredRepoPaths(
+        cwd,
+        [...modified, ...added].map((i) => joinSourceRelPath(mount.to, i.rel)),
+      );
+      if (consumerIgnored.length > 0) {
+        throw new Error(
+          `Cannot push file(s) ignored by consumer .gitignore: ${consumerIgnored.join(", ")}. Exclude them in graft.json or remove them from "${mount.to}".`,
+        );
       }
     }
 
@@ -1494,6 +1540,33 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
     // Pre-validate direct push without --branch: never silently overwrite an unrelated checked-out branch or detached HEAD!
     const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+    const upstreamDefaultBranch = upstreamIsGit ? detectDefaultBranch({ localDir: srcRepoDir }) : null;
+    const isProtectedTargetBranch = Boolean(
+      !branch ||
+        branch === refBranch ||
+        PROTECTED_BRANCH_NAMES.has(branch) ||
+        (upstreamDefaultBranch && branch === upstreamDefaultBranch),
+    );
+    if (forcePush && isProtectedTargetBranch) {
+      throw new Error(
+        `Refusing to --force-push protected or tracked branch "${branch || refBranch}". Use a dedicated feature/PR branch (e.g. --branch graft/fix-${name}) instead.`,
+      );
+    }
+    if (branch && upstreamIsGit) {
+      const hasLocalTag = Boolean(resolveRefCommit(srcRepoDir, `refs/tags/${branch}`));
+      const hasRemoteTag =
+        !hasLocalTag &&
+        wantRemotePush &&
+        hasRemote(srcRepoDir, "origin") &&
+        Boolean(
+          (runGit(["ls-remote", "--tags", "origin", `refs/tags/${branch}`], srcRepoDir, { allowFailure: true }) || "").trim(),
+        );
+      if (hasLocalTag || hasRemoteTag) {
+        throw new Error(
+          `Refusing to push branch "${branch}": a Git tag with the same name already exists in upstream (ambiguous ref). Choose a different --branch name.`,
+        );
+      }
+    }
     if (!branch && upstreamIsGit) {
       if (!currentUpstreamBranch || currentUpstreamBranch === "HEAD") {
         throw new Error(
@@ -1607,11 +1680,11 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         } else if (isAncestorCommit(srcRepoDir, remoteSha, localSha)) {
           // Local branch has unpushed commits ahead of origin/<branch>: preserve them!
           existingPrBranchRef = localExistingBranch;
-        } else if (force) {
+        } else if (force && !isProtectedTargetBranch) {
           existingPrBranchRef = remoteExistingBranch;
         } else {
           throw new Error(
-            `Refusing to push mount "${name}": local branch "${branch}" and "origin/${branch}" have diverged. Reconcile them in ${srcRepoDir} or pass --force.`,
+            `Refusing to push mount "${name}": local branch "${branch}" and "origin/${branch}" have diverged${isProtectedTargetBranch ? " (protected branch cannot be reset with --force)" : ""}. Reconcile them in ${srcRepoDir}${isProtectedTargetBranch ? "" : " or pass --force"}.`,
           );
         }
       } else {
@@ -1785,8 +1858,13 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     let prUrl = null;
     const ref = mount.ref || "main";
     const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
-    const isTrackedBranch = !branch || branch === refBranch;
-    const allowForcePushBranch = Boolean(forcePush && branch && !isTrackedBranch);
+    const upstreamDefaultBranch = upstreamIsGit ? detectDefaultBranch({ localDir: srcRepoDir }) : null;
+    const isProtectedBranch =
+      !branch ||
+      branch === refBranch ||
+      PROTECTED_BRANCH_NAMES.has(branch) ||
+      Boolean(upstreamDefaultBranch && branch === upstreamDefaultBranch);
+    const allowForcePushBranch = Boolean(forcePush && branch && !isProtectedBranch);
     const branchKey = branch ? `${path.resolve(srcRepoDir)}:${branch}` : null;
 
     if (useWorktree) {
@@ -2029,6 +2107,7 @@ export function checkMounts(
     const localModified = [];
     const localAdded = [];
     const localMissing = [];
+    const localForked = [];
     const localConflicted = [];
     const upstreamChanged = [];
     const upstreamAdded = [];
@@ -2046,15 +2125,21 @@ export function checkMounts(
         localConflicted.push(rel);
       }
       const hash = hashCanonicalBuffer(buf, rel, { stripHeader });
+      const forked = isForkedFile(rel, mount);
       if (!Object.hasOwn(lockedFiles, rel)) {
-        localAdded.push(rel);
+        if (forked) localForked.push(rel);
+        else localAdded.push(rel);
       } else if (hash !== lockedFiles[rel]) {
-        localModified.push(rel);
+        if (forked) localForked.push(rel);
+        else localModified.push(rel);
       }
     }
     for (const rel of Object.keys(lockedFiles)) {
       if (!matchesPatterns(rel, mount.include, mount.exclude)) continue;
-      if (!localSet.has(rel)) localMissing.push(rel);
+      if (!localSet.has(rel)) {
+        if (isForkedFile(rel, mount)) localForked.push(rel);
+        else localMissing.push(rel);
+      }
     }
 
     let sourceAvailable = false;
@@ -2091,6 +2176,7 @@ export function checkMounts(
                 else if (upHash !== lockedFiles[rel]) upstreamChanged.push(rel);
               }
               for (const rel of Object.keys(lockedFiles)) {
+                if (!matchesPatterns(rel, mount.include, mount.exclude)) continue;
                 if (!upSet.has(rel)) upstreamDeleted.push(rel);
               }
             } else {
@@ -2146,6 +2232,7 @@ export function checkMounts(
       localModified,
       localAdded,
       localMissing,
+      localForked,
       upstreamChanged,
       upstreamAdded,
       upstreamDeleted,
@@ -2224,6 +2311,7 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
         localModified: [],
         localAdded: [],
         localMissing: [],
+        localForked: [],
         upstreamChanged: [],
         upstreamAdded: [],
         upstreamDeleted: [],

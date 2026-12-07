@@ -23,7 +23,9 @@ function assertValidLinkKey(key) {
 }
 
 export function getConfigRoot() {
-  return process.env.GRAFT_CONFIG_DIR || path.join(os.homedir(), ".config", "graft");
+  if (process.env.GRAFT_CONFIG_DIR) return process.env.GRAFT_CONFIG_DIR;
+  if (process.env.XDG_CONFIG_HOME) return path.join(process.env.XDG_CONFIG_HOME, "graft");
+  return path.join(os.homedir(), ".config", "graft");
 }
 
 export function getGlobalLinksPath() {
@@ -383,6 +385,11 @@ export function resolveLocalLink(cwd, mountName, mount, { localOverride = null }
   }
 
   if (mount?.local) {
+    if (process.env.GRAFT_ALLOW_MANIFEST_LOCAL !== "1") {
+      throw new Error(
+        `Unsafe manifest "local" redirect ("${mount.local}") in graft.json for mount "${mountName}". Committed manifests cannot point to arbitrary local directories; use \`graft link ${mount?.repo || mountName} <path>\` or .graft.local.json (or set GRAFT_ALLOW_MANIFEST_LOCAL=1 if you explicitly trust this manifest).`,
+      );
+    }
     const candidate = path.resolve(cwd, mount.local);
     if (fs.existsSync(candidate)) {
       return { dir: candidate, via: "manifest" };

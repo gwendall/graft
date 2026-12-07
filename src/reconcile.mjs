@@ -1,14 +1,24 @@
 import { spawnSync } from "node:child_process";
 import { checkMounts, pullMount, pushMount } from "./engine.mjs";
+import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo } from "./git.mjs";
+import { readManifest } from "./manifest.mjs";
 
 const VALID_MODES = new Set(["both", "pull", "push"]);
+const PROTECTED_BRANCH_NAMES = new Set(["main", "master"]);
+const SHA40_RE = /^[0-9a-f]{40}$/i;
 
 function buildReconcileBranchName(branchPrefix, mountName) {
   const cleanPrefix = String(branchPrefix || "graft/reconcile").replace(/^\/+|\/+$/g, "");
-  const cleanMount = String(mountName || "mount")
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "mount";
-  return `${cleanPrefix}/${cleanMount}`;
+  const cleanMount =
+    String(mountName || "mount")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "mount";
+  const branch = `${cleanPrefix}/${cleanMount}`;
+  assertValidBranchName(branch);
+  if (PROTECTED_BRANCH_NAMES.has(branch)) {
+    throw new Error(`Refusing to use protected branch "${branch}" for reconciliation.`);
+  }
+  return branch;
 }
 
 function buildDefaultCommitMessage(mountName, report) {
@@ -50,19 +60,45 @@ function didPullChangeLocal(pullResult, prevLockedCommit = null) {
   );
 }
 
+function isImmutablePinnedRef(cwd, mountName, mount, localOverride) {
+  const ref = String(mount?.ref || "main").trim();
+  if (SHA40_RE.test(ref)) return true;
+  if (ref.startsWith("refs/tags/")) return true;
+  try {
+    const resolved = resolveSourceRepo(cwd, mount, {
+      mountName,
+      fetchRemote: false,
+      allowClone: false,
+      localOverride,
+    });
+    if (isGitRepo(resolved.dir)) {
+      const hasTag = Boolean(resolveRefCommit(resolved.dir, `refs/tags/${ref}`));
+      const hasBranch = Boolean(
+        resolveRefCommit(resolved.dir, `refs/heads/${ref}`) ||
+          resolveRefCommit(resolved.dir, `refs/remotes/origin/${ref}`),
+      );
+      if (hasTag && !hasBranch) return true;
+    }
+  } catch {
+    // Best-effort offline check; pushMount will validate further if needed.
+  }
+  return false;
+}
+
 /**
  * Autonomous bidirectional reconciliation for one or all mounts in graft.json.
  *
- * State machine per mount:
- * - in-sync       -> noop
- * - behind        -> pull (if mode !== "push")
- * - local-edits   -> push to deterministic PR branch `${branchPrefix}/${name}` (if mode !== "pull")
- * - diverged      -> 3-way merge pull first; if clean & mode === "both" & local edits remain, push upstream!
- *                    If 3-way merge produces conflicts, STOP and report conflict (exitCode = 2).
- * - conflicted    -> report conflict (exitCode = 2)
- * - broken/error  -> report error (exitCode = 1)
+ * Execution order (strictly gated):
+ *   Phase 1: Pull / 3-way merge all `behind` and `diverged` mounts locally.
+ *   Phase 2: Run optional `verify` command BEFORE pushing anything upstream.
+ *            If verification fails (exitCode = 3), abort all upstream pushes!
+ *   Phase 3: Push eligible local edits to deterministic PR branches (`${branchPrefix}/${name}`).
  *
- * Optional `verify` command runs after clean local pulls/merges; failure sets exitCode = 3.
+ * Safety guards:
+ * - Respects per-mount `mode: "pull"` and `forked: [...]` in `graft.json`.
+ * - Never pushes stale-base PR branches for immutable tag / 40-char SHA pins.
+ * - Never silently propagates local file deletions upstream unless `allowDeletes: true`.
+ * - Flags modify/delete divergences as conflicts (exitCode = 2) instead of silently succeeding.
  */
 export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   const isOptsSecond = mountNameOrOpts && typeof mountNameOrOpts === "object";
@@ -74,6 +110,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     commitMessage = null,
     remote = false,
     forcePush = remote,
+    allowDeletes = false,
     dryRun = false,
     fetchRemote = true,
     force = false,
@@ -85,6 +122,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     throw new Error(`Invalid reconcile mode "${mode}". Expected one of: both, pull, push.`);
   }
 
+  const manifest = readManifest(cwd);
   const initialReports = checkMounts(cwd, {
     mountName,
     fetchRemote,
@@ -92,12 +130,22 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   });
 
   const mountResults = [];
+  const pendingPushes = [];
   let changedLocal = false;
   let pushedUpstream = false;
   let hasConflicts = false;
   let hasErrors = false;
 
+  // Phase 1: Pull / 3-way merge locally & plan upstream pushes
   for (const r of initialReports) {
+    const mountConfig = manifest.mounts[r.name] ?? {};
+    const effectiveMode =
+      mountConfig.mode === "pull" && mode === "both"
+        ? "pull"
+        : mountConfig.mode === "pull" && mode === "push" && !force
+          ? "pull"
+          : mode;
+
     const base = {
       name: r.name,
       repo: r.repo,
@@ -140,12 +188,85 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       continue;
     }
 
-    const targetBranch = buildReconcileBranchName(branchPrefix, r.name);
-    const effectiveCommit = commitMessage || buildDefaultCommitMessage(r.name, r);
+    let targetBranch;
+    try {
+      targetBranch = buildReconcileBranchName(branchPrefix, r.name);
+      const refBranch = String(r.ref || "main").replace(/^refs\/heads\//, "");
+      if (targetBranch === refBranch) {
+        throw new Error(`Refusing to reconcile into tracked ref "${refBranch}".`);
+      }
+    } catch (err) {
+      hasErrors = true;
+      mountResults.push({
+        ...base,
+        action: "error",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      continue;
+    }
+
+    const trackedCount = Object.keys(mountConfig.files ?? {}).length;
+
+    const evaluatePushEligibility = (checkReport, pullRes = null) => {
+      if (effectiveMode === "pull") {
+        return {
+          eligible: false,
+          result: {
+            ...base,
+            finalState: checkReport.state,
+            action: pullRes ? "pulled" : "skipped",
+            reason:
+              mountConfig.mode === "pull"
+                ? 'mount is pull-only (mode: "pull" in graft.json)'
+                : "mode=pull (local edits present)",
+            pull: pullRes,
+          },
+        };
+      }
+      if (isImmutablePinnedRef(cwd, r.name, mountConfig, localOverride)) {
+        return {
+          eligible: false,
+          result: {
+            ...base,
+            finalState: checkReport.state,
+            action: pullRes ? "pulled" : "skipped",
+            reason: `mount is pinned to immutable ref "${r.ref}"; unpin or push manually`,
+            pull: pullRes,
+          },
+        };
+      }
+      const missingCount = checkReport.localMissing?.length ?? 0;
+      if (missingCount > 0 && !allowDeletes) {
+        if (trackedCount > 0 && missingCount >= trackedCount) {
+          hasErrors = true;
+          return {
+            eligible: false,
+            result: {
+              ...base,
+              finalState: checkReport.state,
+              action: "error",
+              pull: pullRes,
+              error: `All ${missingCount} tracked file(s) in "${r.to}" were deleted locally. Pass --allow-deletes to propagate deletions upstream or run \`graft pull ${r.name} --force\` to restore.`,
+            },
+          };
+        }
+        return {
+          eligible: false,
+          result: {
+            ...base,
+            finalState: checkReport.state,
+            action: pullRes ? "pulled" : "skipped",
+            pull: pullRes,
+            reason: `local deletion(s) detected (${checkReport.localMissing.join(", ")}); pass --allow-deletes to propagate deletions upstream`,
+          },
+        };
+      }
+      return { eligible: true };
+    };
 
     try {
       if (r.state === "behind") {
-        if (mode === "push") {
+        if (effectiveMode === "push") {
           mountResults.push({ ...base, action: "skipped", reason: "mode=push (upstream ahead)" });
           continue;
         }
@@ -180,8 +301,9 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
 
       if (r.state === "local-edits") {
-        if (mode === "pull") {
-          mountResults.push({ ...base, action: "skipped", reason: "mode=pull (local edits present)" });
+        const elig = evaluatePushEligibility(r, null);
+        if (!elig.eligible) {
+          mountResults.push(elig.result);
           continue;
         }
         if (dryRun) {
@@ -192,34 +314,34 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           });
           continue;
         }
-        const [pushRes] = pushMount(cwd, r.name, {
-          branch: targetBranch,
-          commitMessage: effectiveCommit,
-          remote,
-          forcePush,
-          force,
-          localOverride,
-        });
-        if (pushRes.committed || pushRes.remotePushed || pushRes.remoteUpToDate) {
-          pushedUpstream = true;
-        }
-        mountResults.push({
-          ...base,
-          finalState: pushRes.pushedToTrackedRef ? "in-sync" : "local-edits",
-          action: "pushed",
-          push: pushRes,
+        const idx = mountResults.push({ ...base }) - 1;
+        pendingPushes.push({
+          idx,
+          name: r.name,
+          targetBranch,
+          commitMsg: commitMessage || buildDefaultCommitMessage(r.name, r),
+          forcePushFlag: forcePush,
+          forceFlag: force,
+          merged: false,
+          pullRes: null,
+          postState: "local-edits",
         });
         continue;
       }
 
       if (r.state === "diverged") {
-        if (mode === "push") {
+        if (effectiveMode === "push") {
           if (!force) {
             mountResults.push({
               ...base,
               action: "skipped",
               reason: "diverged (run with --mode both or pull first before pushing)",
             });
+            continue;
+          }
+          const elig = evaluatePushEligibility(r, null);
+          if (!elig.eligible) {
+            mountResults.push(elig.result);
             continue;
           }
           if (dryRun) {
@@ -230,22 +352,17 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             });
             continue;
           }
-          const [pushRes] = pushMount(cwd, r.name, {
-            branch: targetBranch,
-            commitMessage: effectiveCommit,
-            remote,
-            forcePush,
-            force: true,
-            localOverride,
-          });
-          if (pushRes.committed || pushRes.remotePushed || pushRes.remoteUpToDate) {
-            pushedUpstream = true;
-          }
-          mountResults.push({
-            ...base,
-            finalState: "diverged",
-            action: "pushed",
-            push: pushRes,
+          const idx = mountResults.push({ ...base }) - 1;
+          pendingPushes.push({
+            idx,
+            name: r.name,
+            targetBranch,
+            commitMsg: commitMessage || buildDefaultCommitMessage(r.name, r),
+            forcePushFlag: forcePush,
+            forceFlag: true,
+            merged: false,
+            pullRes: null,
+            postState: "diverged",
           });
           continue;
         }
@@ -253,8 +370,11 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         if (dryRun) {
           mountResults.push({
             ...base,
-            action: mode === "both" ? "would-merge-and-push" : "would-pull",
-            reason: mode === "both" ? `3-way merge then push to ${targetBranch} if edits remain` : "3-way merge pull",
+            action: effectiveMode === "both" ? "would-merge-and-push" : "would-pull",
+            reason:
+              effectiveMode === "both"
+                ? `3-way merge then push to ${targetBranch} if edits remain`
+                : "3-way merge pull",
           });
           continue;
         }
@@ -278,32 +398,50 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           continue;
         }
 
-        // Step 2: Re-check after clean 3-way merge. If local edits converged with upstream, we're done!
+        // Step 2: Re-check after clean 3-way merge
         const [postCheck] = checkMounts(cwd, {
           mountName: r.name,
           fetchRemote: false,
           localOverride,
         });
 
-        if (mode === "both" && postCheck.state === "local-edits") {
-          const postCommitMsg = commitMessage || buildDefaultCommitMessage(r.name, postCheck);
-          const [pushRes] = pushMount(cwd, r.name, {
-            branch: targetBranch,
-            commitMessage: postCommitMsg,
-            remote,
-            forcePush,
-            force,
-            localOverride,
-          });
-          if (pushRes.committed || pushRes.remotePushed || pushRes.remoteUpToDate) {
-            pushedUpstream = true;
-          }
+        // Modify/delete conflict (file edited locally but deleted upstream -> still diverged!)
+        if (postCheck.state === "diverged") {
+          hasConflicts = true;
           mountResults.push({
             ...base,
-            finalState: pushRes.pushedToTrackedRef ? "in-sync" : postCheck.state,
-            action: "merged-and-pushed",
+            finalState: "diverged",
+            action: "conflict",
+            reason: "modify/delete conflict (file modified locally but deleted upstream)",
             pull: pullRes,
-            push: pushRes,
+            conflicts: [...new Set([...(pullRes.keptLocal || []), ...(postCheck.upstreamDeleted || [])])],
+          });
+          continue;
+        }
+
+        if (postCheck.state === "local-edits") {
+          const elig = evaluatePushEligibility(postCheck, pullRes);
+          if (!elig.eligible) {
+            mountResults.push(elig.result);
+            continue;
+          }
+          const idx =
+            mountResults.push({
+              ...base,
+              finalState: postCheck.state,
+              action: "pulled",
+              pull: pullRes,
+            }) - 1;
+          pendingPushes.push({
+            idx,
+            name: r.name,
+            targetBranch,
+            commitMsg: commitMessage || buildDefaultCommitMessage(r.name, postCheck),
+            forcePushFlag: forcePush,
+            forceFlag: force,
+            merged: true,
+            pullRes,
+            postState: postCheck.state,
           });
         } else {
           mountResults.push({
@@ -324,9 +462,51 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     }
   }
 
+  // Phase 2: Run optional `--verify` BEFORE pushing anything upstream!
   let verification = null;
-  if (verify && !dryRun && changedLocal && !hasConflicts && !hasErrors) {
+  if (verify && !dryRun && !hasConflicts && !hasErrors && (changedLocal || pendingPushes.length > 0)) {
     verification = runVerificationCommand(cwd, verify);
+  }
+
+  // Phase 3: Execute upstream pushes ONLY if verification passed (or was omitted) and no conflicts/errors
+  if (!verification || verification.ok) {
+    for (const p of pendingPushes) {
+      try {
+        const [pushRes] = pushMount(cwd, p.name, {
+          branch: p.targetBranch,
+          commitMessage: p.commitMsg,
+          remote,
+          forcePush: p.forcePushFlag,
+          force: p.forceFlag,
+          localOverride,
+        });
+        if (pushRes.committed || pushRes.remotePushed || pushRes.remoteUpToDate) {
+          pushedUpstream = true;
+        }
+        mountResults[p.idx] = {
+          ...mountResults[p.idx],
+          finalState: pushRes.pushedToTrackedRef ? "in-sync" : p.postState,
+          action: p.merged ? "merged-and-pushed" : "pushed",
+          pull: p.pullRes,
+          push: pushRes,
+        };
+      } catch (err) {
+        hasErrors = true;
+        mountResults[p.idx] = {
+          ...mountResults[p.idx],
+          action: "error",
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  } else {
+    for (const p of pendingPushes) {
+      mountResults[p.idx] = {
+        ...mountResults[p.idx],
+        action: p.merged ? "pulled" : "skipped",
+        reason: "aborted upstream push because --verify failed",
+      };
+    }
   }
 
   let exitCode = 0;

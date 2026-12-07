@@ -121,12 +121,15 @@ export function readManifest(cwd) {
     if (m.local !== undefined && (typeof m.local !== "string" || m.local.trim().length === 0)) {
       throw new Error(`Invalid "local" in mount "${mName}" of ${fp}: expected non-empty string.`);
     }
-    for (const listKey of ["include", "exclude"]) {
+    for (const listKey of ["include", "exclude", "forked"]) {
       if (m[listKey] !== undefined) {
         if (!Array.isArray(m[listKey]) || !m[listKey].every((x) => typeof x === "string")) {
           throw new Error(`Invalid "${listKey}" in mount "${mName}" of ${fp}: expected an array of glob strings.`);
         }
       }
+    }
+    if (m.mode !== undefined && m.mode !== "both" && m.mode !== "pull") {
+      throw new Error(`Invalid "mode" "${String(m.mode)}" in mount "${mName}" of ${fp}: expected "both" or "pull".`);
     }
     if (m.files !== undefined && (!m.files || typeof m.files !== "object" || Array.isArray(m.files))) {
       throw new Error(`Invalid "files" in mount "${mName}" of ${fp}: expected an object mapping relative paths to hashes.`);
@@ -239,8 +242,10 @@ export function writeManifest(cwd, manifest) {
       from: m.from,
       to: m.to,
       ref: m.ref ?? "main",
+      ...(m.mode ? { mode: m.mode } : {}),
       ...(m.include ? { include: m.include } : {}),
       ...(m.exclude ? { exclude: m.exclude } : {}),
+      ...(m.forked && m.forked.length > 0 ? { forked: m.forked } : {}),
       header: m.header !== false,
       ...(m.commit ? { commit: m.commit } : {}),
       ...(hasSortedFileCommits ? { fileCommits: sortedFileCommits } : {}),

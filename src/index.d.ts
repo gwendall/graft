@@ -6,6 +6,8 @@ export interface GraftMountConfig {
   ref: string;
   include?: string[];
   exclude?: string[];
+  forked?: string[];
+  mode?: "both" | "pull";
   header: boolean;
   commit?: string;
   fileCommits?: Record<string, string>;
@@ -26,6 +28,8 @@ export interface AddMountOptions {
   ref?: string;
   include?: string[];
   exclude?: string[];
+  forked?: string[];
+  mode?: "both" | "pull";
   header?: boolean;
   saveLocal?: boolean;
   fromLocal?: boolean;
@@ -89,6 +93,7 @@ export interface ReconcileOptions {
   commitMessage?: string | null;
   remote?: boolean;
   forcePush?: boolean;
+  allowDeletes?: boolean;
   dryRun?: boolean;
   fetchRemote?: boolean;
   force?: boolean;
@@ -160,6 +165,7 @@ export interface CheckMountReport {
   localModified: string[];
   localAdded: string[];
   localMissing: string[];
+  localForked: string[];
   upstreamChanged: string[];
   upstreamAdded: string[];
   upstreamDeleted: string[];
