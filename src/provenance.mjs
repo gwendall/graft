@@ -169,7 +169,8 @@ function splitProtectedPrologue(lines, style, relPath) {
         /^['"]use (?:client|server|strict)['"]\s*;?$/.test(trimmed) ||
         /^\/\/\/\s*<reference\b/.test(trimmed) ||
         /^\/\/\s*@ts-(?:nocheck|check)\b/.test(trimmed) ||
-        /^\/\*\s*eslint-disable\b.*\*\/$/.test(trimmed)
+        /^\/\*\s*eslint-disable\b.*\*\/$/.test(trimmed) ||
+        (ext === ".go" && /^\/\/(?:go:build\b|\s*\+build\b)/.test(trimmed))
       ) {
         i += 1;
         continue;
@@ -311,13 +312,49 @@ export function hashCanonicalBuffer(buf, relPath, { stripHeader = true } = {}) {
 }
 
 /**
- * Returns true if a non-binary buffer contains unresolved Git 3-way conflict markers.
+ * Returns true if a non-binary buffer contains unresolved Git 3-way conflict markers
+ * in valid `<<<<<<<` -> `=======` -> `>>>>>>>` order.
+ * For Markdown/MDX files, ignores lines inside fenced code blocks (``` / ~~~) to avoid
+ * false positives on documentation illustrating conflict markers.
  */
-export function hasConflictMarkers(buf) {
+export function hasConflictMarkers(buf, relPath = "") {
   if (!buf || isBinaryBuffer(buf)) return false;
   const text = buf.toString("utf8");
-  const hasStart = /^<{7}\s/m.test(text);
-  const hasSep = /^={7}\r?$/m.test(text);
-  const hasEnd = /^>{7}\s/m.test(text);
-  return hasStart && hasSep && hasEnd;
+  const ext = relPath ? path.extname(relPath).toLowerCase() : "";
+  const isMarkdown = ext === ".md" || ext === ".mdx";
+  const lines = text.split(/\r?\n/);
+
+  let fenceChar = null;
+  let fenceLen = 0;
+  let stage = 0; // 0 = waiting for <<<<<<<, 1 = waiting for =======, 2 = waiting for >>>>>>>
+
+  for (const line of lines) {
+    if (isMarkdown) {
+      const fenceMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const ch = fenceMatch[1][0];
+        const len = fenceMatch[1].length;
+        if (!fenceChar) {
+          fenceChar = ch;
+          fenceLen = len;
+          continue;
+        }
+        if (ch === fenceChar && len >= fenceLen && line.slice(fenceMatch[0].length).trim() === "") {
+          fenceChar = null;
+          fenceLen = 0;
+          continue;
+        }
+      }
+      if (fenceChar) continue;
+    }
+
+    if (stage === 0 && /^<{7}\s/.test(line)) {
+      stage = 1;
+    } else if (stage === 1 && /^={7}$/.test(line)) {
+      stage = 2;
+    } else if (stage === 2 && /^>{7}\s/.test(line)) {
+      return true;
+    }
+  }
+  return false;
 }

@@ -1,0 +1,172 @@
+import { FORBIDDEN_OBJECT_KEYS, joinSourceRelPath, pathsOverlap } from "./files.mjs";
+import {
+  getCurrentBranch,
+  getHeadCommit,
+  getRepoDirtyFiles,
+  isAncestorCommit,
+  isBareGitRepo,
+  isGitRepo,
+  resolveRefCommit,
+  withTempWorktree,
+} from "./git.mjs";
+import { isBinaryBuffer, stampProvenanceHeader, stripProvenanceHeader } from "./provenance.mjs";
+
+export function assertValidMountName(name) {
+  if (
+    typeof name !== "string" ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) ||
+    FORBIDDEN_OBJECT_KEYS.has(name) ||
+    name.includes("..") ||
+    name.endsWith(".") ||
+    name.endsWith(".lock")
+  ) {
+    throw new Error(
+      `Invalid mount name "${String(name)}": use 1-64 characters (letters, digits, ".", "_", "-") starting with a letter or digit, without "..", trailing ".", or ".lock".`,
+    );
+  }
+}
+
+export function readCanonicalText(buf, relPath, { stripHeader = true } = {}) {
+  const raw = buf.toString("utf8");
+  return stripHeader ? stripProvenanceHeader(raw, relPath) : raw;
+}
+
+export function formatForDest(buf, relPath, mount, commit) {
+  if (mount.header === false || isBinaryBuffer(buf)) return buf;
+  const sourceRelPath = joinSourceRelPath(mount.from, relPath);
+  const stamped = stampProvenanceHeader(buf.toString("utf8"), relPath, {
+    repo: mount.repo,
+    sourceRelPath,
+    commit,
+  });
+  return Buffer.from(stamped, "utf8");
+}
+
+export function resolveMountNames(manifest, name) {
+  const names = Object.keys(manifest.mounts);
+  if (name) {
+    if (!Object.hasOwn(manifest.mounts, name)) {
+      throw new Error(`Mount "${name}" not found in graft.json. Available: ${names.join(", ") || "(none)"}`);
+    }
+    return [name];
+  }
+  return names;
+}
+
+export function assertNoMountOverlap(manifest, name, cleanTo) {
+  for (const [otherName, otherMount] of Object.entries(manifest.mounts)) {
+    if (otherName === name) continue;
+    if (pathsOverlap(cleanTo, otherMount.to)) {
+      throw new Error(
+        `Destination "${cleanTo}" overlaps existing mount "${otherName}" ("${otherMount.to}"). Choose a non-overlapping --to directory.`,
+      );
+    }
+  }
+}
+
+export function assertNoManifestOverlaps(manifest) {
+  const names = Object.keys(manifest.mounts);
+  for (let i = 0; i < names.length; i++) {
+    for (let j = i + 1; j < names.length; j++) {
+      if (pathsOverlap(manifest.mounts[names[i]].to, manifest.mounts[names[j]].to)) {
+        throw new Error(
+          `Mounts "${names[i]}" ("${manifest.mounts[names[i]].to}") and "${names[j]}" ("${manifest.mounts[names[j]].to}") have overlapping destination paths.`,
+        );
+      }
+    }
+  }
+}
+
+export function inspectLocalCheckoutState(srcRepoDir, mount) {
+  const ref = mount.ref || "main";
+  const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+  const isBare = isBareGitRepo(srcRepoDir);
+  const headCommit = getHeadCommit(srcRepoDir);
+  const currentBranch = getCurrentBranch(srcRepoDir);
+  const subPath = mount.from === "." ? undefined : mount.from;
+  const dirtyInFrom = isBare ? [] : getRepoDirtyFiles(srcRepoDir, subPath);
+  // Explicit branch-first precedence matching remote clone/fetch;
+  // when origin/<ref> is strictly ahead of local <ref>, prefer origin/<ref> so multi-machine/remote pushes never regress!
+  const localBranchCommit = resolveRefCommit(srcRepoDir, `refs/heads/${refBranch}`);
+  const originBranchCommit = resolveRefCommit(srcRepoDir, `refs/remotes/origin/${refBranch}`);
+  const tagCommit = resolveRefCommit(srcRepoDir, `refs/tags/${ref}`);
+  const rawCommit = resolveRefCommit(srcRepoDir, ref);
+  const originAheadOfLocal = Boolean(
+    localBranchCommit &&
+      originBranchCommit &&
+      localBranchCommit !== originBranchCommit &&
+      isAncestorCommit(srcRepoDir, localBranchCommit, originBranchCommit),
+  );
+  const refCommit = originAheadOfLocal
+    ? originBranchCommit
+    : localBranchCommit || originBranchCommit || tagCommit || rawCommit;
+  const cleanRef = originAheadOfLocal
+    ? `refs/remotes/origin/${refBranch}`
+    : localBranchCommit
+      ? `refs/heads/${refBranch}`
+      : originBranchCommit
+        ? `refs/remotes/origin/${refBranch}`
+        : tagCommit
+          ? `refs/tags/${ref}`
+          : rawCommit
+            ? ref
+            : null;
+  const onExpectedRef =
+    !isBare &&
+    ((!originAheadOfLocal && currentBranch === refBranch) ||
+      (currentBranch === "HEAD" && Boolean(headCommit && refCommit && headCommit === refCommit)));
+  return {
+    isBare,
+    headCommit,
+    currentBranch,
+    dirtyInFrom,
+    onExpectedRef: Boolean(onExpectedRef),
+    cleanRef,
+  };
+}
+
+export function withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, fromLocal = false }, fn) {
+  if (!isLocalCheckout || !isGitRepo(srcRepoDir)) {
+    return fn(srcRepoDir, null);
+  }
+
+  const state = inspectLocalCheckoutState(srcRepoDir, mount);
+  if (fromLocal) {
+    if (state.isBare) {
+      throw new Error(
+        `Cannot use --from-local on bare Git repository at ${srcRepoDir}: bare repositories have no working tree.`,
+      );
+    }
+    return fn(srcRepoDir, null);
+  }
+  if (!state.isBare && state.onExpectedRef && state.dirtyInFrom.length === 0) {
+    return fn(srcRepoDir, null);
+  }
+
+  if (state.cleanRef) {
+    const reason = state.isBare
+      ? `local upstream at ${srcRepoDir} is a bare Git repository`
+      : !state.onExpectedRef
+        ? `local checkout is on "${state.currentBranch || "detached HEAD"}"`
+        : `local checkout has uncommitted changes in "${mount.from}"`;
+    const note = `${reason}; read cleanly from Git ref "${state.cleanRef}"${state.isBare ? "" : " (pass --from-local to pull local WIP)"}`;
+    return withTempWorktree(srcRepoDir, { ref: state.cleanRef }, (wtDir) => fn(wtDir, note));
+  }
+
+  const targetRef = mount.ref || "main";
+  if (!state.headCommit) {
+    throw new Error(
+      `Local upstream Git repository at ${srcRepoDir} has no commits yet. Make an initial commit or pass --from-local.`,
+    );
+  }
+  const branchLabel = state.currentBranch && state.currentBranch !== "HEAD" ? state.currentBranch : "detached HEAD";
+  const dirtySuffix =
+    state.dirtyInFrom.length > 0 ? ` with ${state.dirtyInFrom.length} uncommitted file(s) in "${mount.from}"` : "";
+  const hint =
+    state.currentBranch && state.currentBranch !== "HEAD" && state.currentBranch !== targetRef
+      ? `Pass --ref ${state.currentBranch} or --from-local.`
+      : `Commit your changes, create branch "${targetRef}", or pass --from-local.`;
+  throw new Error(
+    `Local upstream checkout at ${srcRepoDir} is on "${branchLabel}"${dirtySuffix}, and ref "${targetRef}" does not exist. ${hint}`,
+  );
+}

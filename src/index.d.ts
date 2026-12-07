@@ -1,3 +1,5 @@
+/// <reference types="node" />
+
 export interface GraftMountConfig {
   repo: string;
   local?: string;
@@ -264,7 +266,7 @@ export function stampProvenanceHeader(
 ): string;
 export function stripProvenanceHeader(text: string, relPath: string): string;
 export function hashCanonicalBuffer(buf: Buffer, relPath: string, opts?: { stripHeader?: boolean }): string;
-export function hasConflictMarkers(buf: Buffer): boolean;
+export function hasConflictMarkers(buf: Buffer, relPath?: string): boolean;
 export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | "jsx" | null;
 export function walkFilteredFiles(rootDir: string, opts?: { include?: string[]; exclude?: string[] }): string[];
 export function matchesPatterns(relPath: string, include?: string[], exclude?: string[]): boolean;

@@ -2,19 +2,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { writeFileAtomic } from "./files.mjs";
+import { FORBIDDEN_OBJECT_KEYS, writeFileAtomic } from "./files.mjs";
 import { readManifest } from "./manifest.mjs";
 
 export const LOCAL_LINKS_FILENAME = ".graft.local.json";
 
-const FORBIDDEN_LINK_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  "toString",
-  "valueOf",
-  "hasOwnProperty",
-]);
+const FORBIDDEN_LINK_KEYS = FORBIDDEN_OBJECT_KEYS;
 
 function assertValidLinkKey(key) {
   if (typeof key !== "string" || key.trim().length === 0 || FORBIDDEN_LINK_KEYS.has(key)) {

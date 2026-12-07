@@ -1,6 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 
+export const FORBIDDEN_OBJECT_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+]);
+
+export const PROTECTED_BRANCH_NAMES = new Set(["main", "master"]);
+
 const DEFAULT_EXCLUDES = [
   "node_modules/**",
   ".git/**",
@@ -10,15 +21,57 @@ const DEFAULT_EXCLUDES = [
   "**/.DS_Store",
 ];
 
-/**
- * Validates that `subPath` resolves strictly inside `rootDir` (blocks `../` traversal and NUL bytes).
- * Set `allowRoot: true` only for `mount.from` when sharing an entire upstream repository (`.`).
- */
-function hasGitPathSegment(p) {
-  return p
+export function hasGitPathSegment(p) {
+  return String(p)
     .replace(/\\/g, "/")
     .split("/")
     .some((seg) => seg.toLowerCase() === ".git");
+}
+
+export function isLocalRepoPath(repoSpec) {
+  if (typeof repoSpec !== "string") return false;
+  const s = repoSpec.trim();
+  return (
+    s.startsWith("/") ||
+    s.startsWith("./") ||
+    s.startsWith("../") ||
+    /^[a-zA-Z]:[\\/]/.test(s)
+  );
+}
+
+export function normalizePosixRel(p) {
+  const norm = path.posix.normalize(String(p).replace(/\\/g, "/")).replace(/\/+$/g, "");
+  if (norm === "." || norm === "") return ".";
+  return norm.replace(/^\.\//, "");
+}
+
+export function joinSourceRelPath(mountFrom, relPath) {
+  const clean = normalizePosixRel(mountFrom);
+  if (!clean || clean === ".") return relPath;
+  return `${clean}/${relPath}`;
+}
+
+export function pathsOverlap(a, b) {
+  const na = normalizePosixRel(a).toLowerCase();
+  const nb = normalizePosixRel(b).toLowerCase();
+  return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+}
+
+/**
+ * Checks whether any ancestor segment between `dstRoot` and `dstPath` is currently a regular file
+ * or symlink (happens when upstream replaces a file `foo` with a directory `foo/index.ts`).
+ */
+export function findBlockingFileAncestor(dstRoot, dstPath) {
+  const rootResolved = path.resolve(dstRoot);
+  let cur = path.dirname(path.resolve(dstPath));
+  while (cur.startsWith(rootResolved) && cur !== rootResolved) {
+    if (fs.existsSync(cur)) {
+      const st = fs.lstatSync(cur);
+      if (st.isFile() || st.isSymbolicLink()) return cur;
+    }
+    cur = path.dirname(cur);
+  }
+  return null;
 }
 
 const RESERVED_CONTROL_FILES = new Set(["graft.json", ".graft.local.json"]);
@@ -100,13 +153,33 @@ export function assertNoSymlinkSegments(rootDir, targetPath, label = "path") {
   }
 }
 
-/**
- * Minimal, dependency-free glob matcher supporting `*`, `**`, and `?`.
- */
-export function globToRegExp(pattern) {
-  let normalized = pattern.replace(/\\/g, "/");
-  if (normalized.startsWith("./")) normalized = normalized.slice(2);
-  let re = "^";
+const GLOB_CACHE = new Map();
+const GLOB_CACHE_MAX = 2048;
+
+function findBraceGroup(str, startIdx) {
+  let depth = 0;
+  const parts = [];
+  let partStart = startIdx + 1;
+  for (let i = startIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        parts.push(str.slice(partStart, i));
+        return parts.length > 1 ? { parts, endIdx: i } : null;
+      }
+    } else if (ch === "," && depth === 1) {
+      parts.push(str.slice(partStart, i));
+      partStart = i + 1;
+    }
+  }
+  return null;
+}
+
+function compileGlobBody(normalized) {
+  let re = "";
   let i = 0;
   while (i < normalized.length) {
     const ch = normalized[i];
@@ -126,6 +199,15 @@ export function globToRegExp(pattern) {
     } else if (ch === "?") {
       re += "[^/]";
       i += 1;
+    } else if (ch === "{") {
+      const group = findBraceGroup(normalized, i);
+      if (group) {
+        re += `(?:${group.parts.map((p) => compileGlobBody(p)).join("|")})`;
+        i = group.endIdx + 1;
+      } else {
+        re += "\\{";
+        i += 1;
+      }
     } else if ("\\^$+?.()|[]{}".includes(ch)) {
       re += `\\${ch}`;
       i += 1;
@@ -134,8 +216,29 @@ export function globToRegExp(pattern) {
       i += 1;
     }
   }
-  re += "$";
-  return new RegExp(re);
+  return re;
+}
+
+/**
+ * Minimal, dependency-free glob matcher supporting `*`, `**`, `?`, and `{a,b}` brace alternation.
+ */
+export function globToRegExp(pattern) {
+  const cached = GLOB_CACHE.get(pattern);
+  if (cached) return cached;
+  let normalized = pattern.replace(/\\/g, "/");
+  if (normalized.startsWith("./")) normalized = normalized.slice(2);
+  // Collapse redundant repeated `**/` or `**` segments to prevent regex backtracking
+  normalized = normalized.replace(/(?:\*\*\/)+/g, "**/").replace(/\*{3,}/g, "**");
+  const compiled = new RegExp(`^${compileGlobBody(normalized)}$`);
+  if (GLOB_CACHE.size >= GLOB_CACHE_MAX) {
+    GLOB_CACHE.clear();
+  }
+  GLOB_CACHE.set(pattern, compiled);
+  return compiled;
+}
+
+export function isForkedFile(rel, mount) {
+  return Array.isArray(mount?.forked) && mount.forked.length > 0 && matchesPatterns(rel, mount.forked);
 }
 
 export function matchesPatterns(relPath, include, exclude) {

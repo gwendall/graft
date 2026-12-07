@@ -4,9 +4,11 @@ import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
   exactPathExists,
+  findBlockingFileAncestor,
   findCaseInsensitiveMatch,
   findDirCaseBlocker,
   findMismatchedAncestorDir,
+  isForkedFile,
   matchesPatterns,
   removeEmptyParents,
   walkFilteredFiles,
@@ -15,19 +17,6 @@ import {
 import { getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isBareGitRepo, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
 import { readManifest, writeManifest } from "./manifest.mjs";
 import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.mjs";
-
-function findBlockingFileAncestor(dstRoot, dstPath) {
-  const rootResolved = path.resolve(dstRoot);
-  let cur = path.dirname(path.resolve(dstPath));
-  while (cur.startsWith(rootResolved) && cur !== rootResolved) {
-    if (fs.existsSync(cur)) {
-      const st = fs.lstatSync(cur);
-      if (st.isFile() || st.isSymbolicLink()) return cur;
-    }
-    cur = path.dirname(cur);
-  }
-  return null;
-}
 
 /**
  * Live local file-copy watcher (zero symlinks -> 100% Expo Metro / Vite / Next compatible).
@@ -96,6 +85,7 @@ export function watchMounts(
     const stripHeader = mount.header !== false;
     const knownHashes = new Map(Object.entries(mount.files ?? {}));
     const lastSkippedKey = new Map();
+    const forkedSkippedKey = new Map();
     const lastErrorKey = new Map();
     let warnedDirtyManifest = false;
 
@@ -109,6 +99,7 @@ export function watchMounts(
     const persistManifestIfRequested = (rel, upHash, commit, { removed = false, renamedFrom = null } = {}) => {
       if (!updateManifest) return;
       let snapshotFiles = null;
+      const forkedDeferred = new Set();
       let resolvedCommit = commit;
       const upstreamIsGit = isGitRepo(srcRepoDir);
       if (upstreamIsGit) {
@@ -139,12 +130,24 @@ export function watchMounts(
         snapshotFiles = Object.create(null);
         for (const f of upFiles) {
           const dPath = path.join(dstRoot, f);
-          if (!exactPathExists(dstRoot, f)) return;
+          if (!exactPathExists(dstRoot, f)) {
+            if (isForkedFile(f, mount) && knownHashes.has(f)) {
+              forkedDeferred.add(f);
+              continue;
+            }
+            return;
+          }
           try {
             if (!fs.lstatSync(dPath).isFile()) return;
             const lh = hashCanonicalBuffer(fs.readFileSync(dPath), f, { stripHeader });
             const uh = hashCanonicalBuffer(fs.readFileSync(path.join(srcRoot, f)), f, { stripHeader });
-            if (lh !== uh) return;
+            if (lh !== uh) {
+              if (isForkedFile(f, mount) && knownHashes.has(f)) {
+                forkedDeferred.add(f);
+                continue;
+              }
+              return;
+            }
             snapshotFiles[f] = uh;
           } catch {
             return;
@@ -158,10 +161,32 @@ export function watchMounts(
         if (!m) return;
         const prevCommit = m.commit;
         const prevFiles = m.files ?? Object.create(null);
+        const prevFileCommits = m.fileCommits ?? Object.create(null);
         if (snapshotFiles) {
+          const nextFileCommits = Object.create(null);
+          let hasNextFileCommits = false;
+          for (const f of forkedDeferred) {
+            if (Object.hasOwn(prevFiles, f)) {
+              snapshotFiles[f] = prevFiles[f];
+              const baseC = prevFileCommits[f] || prevCommit;
+              if (baseC && baseC !== (resolvedCommit || prevCommit)) {
+                nextFileCommits[f] = baseC;
+                hasNextFileCommits = true;
+              }
+            }
+          }
           // Ensure no previously-tracked deleted file is still lingering unsynced in dstRoot
           for (const prev of Object.keys(prevFiles)) {
             if (!(prev in snapshotFiles) && exactPathExists(dstRoot, prev)) {
+              if (isForkedFile(prev, mount)) {
+                snapshotFiles[prev] = prevFiles[prev];
+                const baseC = prevFileCommits[prev] || prevCommit;
+                if (baseC && baseC !== (resolvedCommit || prevCommit)) {
+                  nextFileCommits[prev] = baseC;
+                  hasNextFileCommits = true;
+                }
+                continue;
+              }
               try {
                 if (fs.lstatSync(path.join(dstRoot, prev)).isFile()) return;
               } catch {}
@@ -173,11 +198,17 @@ export function watchMounts(
           const sameFiles =
             prevKeys.length === nextKeys.length &&
             nextKeys.every((k) => prevFiles[k] === snapshotFiles[k]);
-          if (prevCommit === nextCommit && sameFiles && !m.fileCommits) {
+          const prevFcKeys = Object.keys(prevFileCommits);
+          const nextFcKeys = Object.keys(nextFileCommits);
+          const sameFc =
+            prevFcKeys.length === nextFcKeys.length &&
+            nextFcKeys.every((k) => prevFileCommits[k] === nextFileCommits[k]);
+          if (prevCommit === nextCommit && sameFiles && sameFc) {
             return;
           }
           if (resolvedCommit) m.commit = resolvedCommit;
-          delete m.fileCommits;
+          if (hasNextFileCommits) m.fileCommits = nextFileCommits;
+          else delete m.fileCommits;
           m.files = snapshotFiles;
         } else {
           m.files = m.files ?? Object.create(null);
@@ -317,17 +348,20 @@ export function watchMounts(
           }
           const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel, { stripHeader });
           const expectedHash = knownHashes.get(rel);
-          if (localHash === expectedHash || force) {
+          const forkedModified = isForkedFile(rel, mount) && (!expectedHash || localHash !== expectedHash);
+          if (!forkedModified && (localHash === expectedHash || force)) {
             fs.unlinkSync(dstPath);
             removeEmptyParents(path.dirname(dstPath), dstRoot);
             knownHashes.delete(rel);
             lastSkippedKey.delete(rel);
+            forkedSkippedKey.delete(rel);
             persistManifestIfRequested(rel, null, null, { removed: true });
             onEvent({ type: "removed", mount: name, file: rel });
           } else {
             const skipKey = `deleted:${localHash}`;
-            if (lastSkippedKey.get(rel) !== skipKey) {
-              lastSkippedKey.set(rel, skipKey);
+            const tracker = forkedModified ? forkedSkippedKey : lastSkippedKey;
+            if (tracker.get(rel) !== skipKey) {
+              tracker.set(rel, skipKey);
               onEvent({ type: "skipped-dirty", mount: name, file: rel });
             }
           }
@@ -494,6 +528,7 @@ export function watchMounts(
           const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel, { stripHeader });
           if (localHash === upHash) {
             const wasSkipped = lastSkippedKey.delete(rel);
+            forkedSkippedKey.delete(rel);
             const prevKnown = knownHashes.get(rel);
             knownHashes.set(rel, upHash);
             if (updateManifest && (wasSkipped || prevKnown !== upHash)) {
@@ -503,6 +538,15 @@ export function watchMounts(
             return;
           }
           const expectedHash = knownHashes.get(rel);
+          const forkedModified = isForkedFile(rel, mount) && (!expectedHash || localHash !== expectedHash);
+          if (forkedModified) {
+            const skipKey = `${upHash}:${localHash}`;
+            if (forkedSkippedKey.get(rel) !== skipKey) {
+              forkedSkippedKey.set(rel, skipKey);
+              onEvent({ type: "skipped-dirty", mount: name, file: rel });
+            }
+            return;
+          }
           if ((!expectedHash || localHash !== expectedHash) && !force) {
             const skipKey = `${upHash}:${localHash}`;
             if (lastSkippedKey.get(rel) !== skipKey) {
@@ -547,7 +591,7 @@ export function watchMounts(
       onEvent({ type: "synced", mount: name, file: rel });
     };
 
-    const mode = pollIntervalMs > 0 ? "poll" : "fs";
+    let mode = pollIntervalMs > 0 ? "poll" : "fs";
     let lastSeenFiles = new Set(walkFilteredFiles(srcRoot, mount));
     let sourceMissing = false;
 
@@ -744,30 +788,81 @@ export function watchMounts(
       const iv = setInterval(runSyncPass, pollIntervalMs);
       intervals.push(iv);
     } else {
-      const watcher = fs.watch(srcRoot, { recursive: true }, (_eventType, filename) => {
-        if (!filename) return;
-        const passKey = `${name}:*`;
-        if (timers.has(passKey)) clearTimeout(timers.get(passKey));
-        timers.set(
-          passKey,
-          setTimeout(() => {
-            timers.delete(passKey);
+      const pendingDirtyPaths = new Set();
+      let needsFullPass = false;
+      const startPollingFallback = () => {
+        mode = "poll";
+        const iv = setInterval(runSyncPass, 350);
+        intervals.push(iv);
+      };
+      try {
+        const watcher = fs.watch(srcRoot, { recursive: true }, (_eventType, filename) => {
+          if (!filename) {
+            needsFullPass = true;
+          } else {
+            const rel = String(filename).replace(/\\/g, "/");
+            let fastPathOk = false;
+            if (!needsFullPass && !sourceMissing && !warnedDirtyManifest && lastSeenFiles.has(rel) && pendingDirtyPaths.size < 32) {
+              try {
+                const candidate = assertSafeSubpath(srcRoot, rel, "source file");
+                if (exactPathExists(srcRoot, rel)) {
+                  const st = fs.lstatSync(candidate);
+                  if (!st.isSymbolicLink() && st.isFile()) {
+                    pendingDirtyPaths.add(rel);
+                    fastPathOk = true;
+                  }
+                }
+              } catch {
+                // fall back to full sync pass
+              }
+            }
+            if (!fastPathOk) {
+              needsFullPass = true;
+            }
+          }
+          const passKey = `${name}:*`;
+          if (timers.has(passKey)) clearTimeout(timers.get(passKey));
+          timers.set(
+            passKey,
+            setTimeout(() => {
+              timers.delete(passKey);
+              if (needsFullPass || sourceMissing || warnedDirtyManifest || pendingDirtyPaths.size === 0) {
+                needsFullPass = false;
+                pendingDirtyPaths.clear();
+                runSyncPass();
+              } else {
+                const batch = [...pendingDirtyPaths];
+                pendingDirtyPaths.clear();
+                for (const rel of batch) {
+                  try {
+                    syncOne(rel);
+                  } catch (err) {
+                    reportErrorOnce(rel, err);
+                  }
+                }
+              }
+            }, 50),
+          );
+        });
+        watcher.on("error", (err) => {
+          reportErrorOnce("*", err);
+        });
+        watchers.push(watcher);
+        // In `fs` mode, `git commit` only mutates `.git/`, not `srcRoot`.
+        // While a manifest update is deferred due to dirty upstream git state, poll lightly until committed!
+        if (updateManifest && isGitRepo(srcRepoDir)) {
+          const deferredIv = setInterval(() => {
+            if (!warnedDirtyManifest) return;
             runSyncPass();
-          }, 50),
-        );
-      });
-      watcher.on("error", (err) => {
-        reportErrorOnce("*", err);
-      });
-      watchers.push(watcher);
-      // In `fs` mode, `git commit` only mutates `.git/`, not `srcRoot`.
-      // While a manifest update is deferred due to dirty upstream git state, poll lightly until committed!
-      if (updateManifest && isGitRepo(srcRepoDir)) {
-        const deferredIv = setInterval(() => {
-          if (!warnedDirtyManifest) return;
-          runSyncPass();
-        }, 250);
-        intervals.push(deferredIv);
+          }, 250);
+          intervals.push(deferredIv);
+        }
+      } catch (err) {
+        if (err?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") {
+          startPollingFallback();
+        } else {
+          throw err;
+        }
       }
     }
 

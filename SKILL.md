@@ -1,6 +1,6 @@
 ---
 name: graft
-description: Sync shared source folders across Git repositories without monorepos, private npm registries, or symlinks. Supports machine-portable links, instant local watch, 3-way Git merge, worktree-isolated bidirectional upstream push, and AI-agent provenance headers.
+description: Network-first source-synced vendoring across Git repositories (HTTPS/SSH, zero local clone required) without monorepos, private npm registries, or symlinks. Supports real Git 3-way merge, worktree-isolated bidirectional PR pushes, intentional per-file forks, optional local watch, and AI-agent provenance headers.
 ---
 
 # Using `graft`

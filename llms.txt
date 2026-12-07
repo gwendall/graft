@@ -1,0 +1,113 @@
+# graft
+
+> Network-first source-synced vendoring across Git repos (GitHub/GitLab/Bitbucket/SSH/HTTPS — zero local clone required). Share real source folders without monorepos, private npm registries, or symlinks. Machine-portable across laptops, teams, and CI, with real Git 3-way merge, worktree-isolated bidirectional PR pushes, intentional per-file forks, optional <50ms local watch, and AI-agent provenance headers.
+
+## Quick Facts
+
+- Repository: https://github.com/gwendall/graft
+- Package name: `graft-sync` (CLI binary: `graft` / `graft-sync`)
+- Runtime requirements: Node.js >= 20 (or Bun) and Git. Zero runtime npm dependencies.
+- Version: `0.4.0`
+
+## How to Run `graft`
+
+Run directly from GitHub with zero install:
+
+```bash
+npx --yes github:gwendall/graft --help
+```
+
+Or install globally from source for fast repeated use:
+
+```bash
+git clone https://github.com/gwendall/graft.git /tmp/graft && npm --prefix /tmp/graft link
+graft --version
+```
+
+(Once published on npm, `npx graft-sync` / `npm i -g graft-sync` also works.)
+
+## Agent Integration Playbook
+
+When a user asks you to integrate `graft` into their project:
+
+1. **Verify environment**: Confirm `node -v` (>= 20) or `bun -v` and `git --version`.
+2. **Gather mount parameters** (inspect the workspace first; ask the user only for what is missing):
+   - `<name>`: short mount identifier (e.g. `ui-kit`, `shared-engine`).
+   - `--repo <owner/repo>`: upstream GitHub/GitLab/Bitbucket repo or Git URL.
+   - `--from <path>`: folder path inside the upstream repo.
+   - `--to <path>`: destination folder inside this consumer repo.
+   - Optional: local upstream checkout path on this machine, `--ref <branch|tag|sha>` (default `main`), `--exclude <glob>`, `--fork <glob>`, `--mode <both|pull>`.
+3. **Link local upstream checkout (if available on this machine)**:
+   ```bash
+   graft link <owner/repo> <local-path>
+   ```
+   This saves the path privately in `~/.config/graft/links.json` (never in `graft.json`). Alternatively pass `--local <path>` to `graft add` (saved privately in `.graft.local.json`, auto-ignored via `.git/info/exclude`).
+4. **Create the mount**:
+   ```bash
+   graft add <name> \
+     --repo <owner/repo> \
+     --from <upstream/path> \
+     --to <consumer/path>
+   ```
+   Optional flags:
+   - `--ref <branch|tag|sha>`: pin to a branch, tag, or immutable 40-char commit SHA.
+   - `--exclude "<glob>"` (repeatable): exclude files such as `**/*.test.*`.
+   - `--include "<glob>"` (repeatable): restrict sync to matching files.
+   - `--fork "<glob>"` (repeatable): mark files as intentional local forks (still 3-way merged on `pull`, never pushed upstream, stay green in `graft check`).
+   - `--mode pull`: pull-only mount (never pushes edits upstream unless `--force`).
+   - `--no-header`: omit `@graft-source` provenance comments.
+5. **Verify the setup**:
+   ```bash
+   graft doctor --json
+   graft check --json
+   ```
+6. **Optional next steps to offer the user**:
+   - Run `graft watch` during local development for <50ms live mirroring (use `--poll` inside Docker/WSL2/NFS).
+   - Add `graft check` to CI to detect unintended drift.
+   - Add `graft reconcile --remote --verify "<test-cmd>" --json` in a GitHub Action for autonomous bidirectional sync PRs.
+   - Copy the short agent instructions from `AGENTS.md` into the consumer repo's `AGENTS.md` / `CLAUDE.md` so future agent sessions handle `@graft-source` files properly.
+
+## Core Commands
+
+```bash
+graft add <name> --repo <owner/repo> --from <src> --to <dst> [--local <dir>] [--ref <ref>] [--mode <both|pull>] [--include <glob>] [--exclude <glob>] [--fork <glob>] [--no-header] [--force]
+graft link <repo-or-mount> <local-path> [--project]
+graft unlink <repo-or-mount> [--project]
+graft links [--json]
+graft status [name] [--json] [--fetch] [--from-local]
+graft check [name] [--json] [--fetch] [--from-local]
+graft doctor [--fetch] [--json]
+graft watch [name] [--poll [ms]] [--update-manifest] [--force]
+graft pull [name] [--no-fetch] [--from-local] [--force] [--json]
+graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--force-push] [--dry-run] [--force] [--json]
+graft reconcile [name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--commit <msg>] [--remote] [--allow-deletes] [--verify <cmd>] [--dry-run] [--no-fetch] [--json]
+graft remove <name> [--delete-files]
+```
+
+All commands accept `--cwd <dir>` (default: auto-detect nearest `graft.json` or Git root).
+
+## Deterministic Exit Codes
+
+- `0`: clean / in-sync / converged (and `--verify` passed).
+- `1`: structural, source, drift (`graft check`), or runtime error.
+- `2`: merge conflict markers (`<<<<<<< / ======= / >>>>>>>`) written during `pull` or `reconcile` (resolve conflicts, then commit; upstream push is skipped).
+- `3`: `--verify "<cmd>"` failed during `graft reconcile` (zero commits pushed upstream).
+
+## Strict Rules for Coding Agents
+
+1. **Check status first**: in any repo with `graft.json` or `@graft-source` headers, run `graft status --json` or `graft doctor --json` before modifying grafted files.
+2. **Never commit personal machine paths into `graft.json`**: committed `"local"` paths and direct local filesystem paths in `"repo"` are blocked by default for security. Always use `graft link` or `--local`.
+3. **Never delete `@graft-source` headers or hand-edit hashes in `graft.json`**: let `graft pull` and `graft push` maintain the manifest.
+4. **Upstream local bugfixes cleanly**: if you edited a grafted copy while debugging the consumer app, push it back via an isolated worktree (works even without a local upstream clone):
+   ```bash
+   graft push <mount> --branch graft/<short-slug> --commit "fix: <summary>" --remote
+   ```
+5. **Respect intentional forks**: if a consumer file needs permanent local customization (e.g. brand theme) while still receiving upstream bugfixes on other lines, add it to `"forked"` (`--fork`) rather than hacking around `graft check`.
+6. **Zero lock-in**: grafted files are ordinary committed source files. Removing `graft` (`graft remove <name>` or deleting `graft.json`) leaves the repo compiling and shipping unchanged.
+
+## Further Reading
+
+- README: https://raw.githubusercontent.com/gwendall/graft/main/README.md
+- FAQ & Threat Model: https://raw.githubusercontent.com/gwendall/graft/main/FAQ.md
+- Agent rules for repos using graft: https://raw.githubusercontent.com/gwendall/graft/main/AGENTS.md
+- Skill definition: https://raw.githubusercontent.com/gwendall/graft/main/SKILL.md

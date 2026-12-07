@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isReservedControlPath, writeFileAtomic } from "./files.mjs";
+import { FORBIDDEN_OBJECT_KEYS, hasGitPathSegment, isReservedControlPath, writeFileAtomic } from "./files.mjs";
 
 export const MANIFEST_FILENAME = "graft.json";
 
@@ -36,21 +36,8 @@ export function findProjectRoot(startDir, { preferGitRoot = false } = {}) {
   return { root: path.resolve(startDir), hasManifest: false };
 }
 
-const FORBIDDEN_MOUNT_NAMES = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  "toString",
-  "valueOf",
-  "hasOwnProperty",
-]);
-
-function hasGitSegment(p) {
-  return p
-    .replace(/\\/g, "/")
-    .split("/")
-    .some((seg) => seg.toLowerCase() === ".git");
-}
+const FORBIDDEN_MOUNT_NAMES = FORBIDDEN_OBJECT_KEYS;
+const hasGitSegment = hasGitPathSegment;
 
 export function readManifest(cwd) {
   const fp = manifestPath(cwd);
