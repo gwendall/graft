@@ -1,4 +1,5 @@
 export { addMount, removeMount, pullMount, pushMount, checkMounts, doctorMounts } from "./engine.mjs";
+export { reconcileMounts } from "./reconcile.mjs";
 export { watchMounts } from "./watch.mjs";
 export {
   linkRepo,

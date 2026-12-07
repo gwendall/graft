@@ -1353,6 +1353,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     commitMessage = null,
     dryRun = false,
     remote = false,
+    forcePush = false,
     force = false,
     localOverride = null,
   } = opts;
@@ -1780,7 +1781,12 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     let nextCommit = getHeadCommit(srcRepoDir) || "local";
     let didCommit = false;
     let remotePushed = false;
+    let remoteUpToDate = false;
     let prUrl = null;
+    const ref = mount.ref || "main";
+    const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+    const isTrackedBranch = !branch || branch === refBranch;
+    const allowForcePushBranch = Boolean(forcePush && branch && !isTrackedBranch);
     const branchKey = branch ? `${path.resolve(srcRepoDir)}:${branch}` : null;
 
     if (useWorktree) {
@@ -1819,8 +1825,25 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           if (!hasRemote(wtDir, "origin")) {
             throw new Error(`Upstream repo at ${srcRepoDir} has no "origin" remote to push branch "${branch}".`);
           }
-          runGit(["push", "-u", "origin", branch], wtDir);
-          remotePushed = true;
+          let skipIdenticalRemote = false;
+          if (allowForcePushBranch) {
+            const fetchedRemote = runGit(["fetch", "origin", `refs/heads/${branch}`], wtDir, { allowFailure: true });
+            if (fetchedRemote !== null) {
+              const localTree = runGit(["rev-parse", "HEAD^{tree}"], wtDir, { allowFailure: true });
+              const remoteTree = runGit(["rev-parse", "FETCH_HEAD^{tree}"], wtDir, { allowFailure: true });
+              if (localTree && remoteTree && localTree === remoteTree) {
+                skipIdenticalRemote = true;
+              }
+            }
+          }
+          if (skipIdenticalRemote) {
+            remotePushed = false;
+            remoteUpToDate = true;
+          } else {
+            const pushArgs = allowForcePushBranch ? ["push", "--force", "-u", "origin", branch] : ["push", "-u", "origin", branch];
+            runGit(pushArgs, wtDir);
+            remotePushed = true;
+          }
           prUrl = formatPrUrl(getRemoteUrl(wtDir, "origin"), branch);
         }
       });
@@ -1902,8 +1925,6 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
     }
 
-    const ref = mount.ref || "main";
-    const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
     const pushedToTrackedRef = (!branch && currentUpstreamBranch === refBranch) || branch === refBranch;
     const shouldUpdateLock = !upstreamIsGit || (pushedToTrackedRef && Boolean(effectiveCommitMsg) && didCommit);
 
@@ -1968,6 +1989,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       commit: nextCommit,
       committed: didCommit,
       remotePushed,
+      remoteUpToDate,
       prUrl,
       isolatedWorktree: useWorktree,
       pushedToTrackedRef,

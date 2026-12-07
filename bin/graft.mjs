@@ -11,12 +11,13 @@ import {
   listLinks,
   pullMount,
   pushMount,
+  reconcileMounts,
   removeMount,
   unlinkRepo,
   watchMounts,
 } from "../src/index.mjs";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 function printHelp() {
   console.log(`graft v${VERSION} - Source-synced vendoring across Git repos
@@ -25,7 +26,8 @@ Usage:
   graft add <name> --repo <owner/repo> --from <path> --to <path> [--local <dir>] [--ref <branch|tag|sha>] [--include <glob>] [--exclude <glob>] [--no-header] [--from-local] [--save-local] [--force]
   graft remove <name> [--delete-files]
   graft pull [name] [--force] [--no-fetch] [--from-local] [--local <dir>]
-  graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--dry-run] [--force] [--local <dir>]
+  graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--force-push] [--dry-run] [--force] [--local <dir>]
+  graft reconcile [name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--commit <msg>] [--remote] [--verify <cmd>] [--dry-run] [--no-fetch] [--force] [--json] [--local <dir>]
   graft watch [name] [--force] [--poll [ms]] [--update-manifest] [--local <dir>]
   graft check [name] [--json] [--fetch] [--from-local] [--local <dir>]
   graft status [name] [--json] [--fetch] [--from-local] [--local <dir>]
@@ -45,6 +47,7 @@ Examples:
   graft watch
   graft pull
   graft push ui-kit --branch graft/fix-composer --commit "fix(ui): polish keyboard" --remote
+  graft reconcile --remote --verify "pnpm test" --json
   graft check --json
   graft doctor`);
 }
@@ -53,6 +56,7 @@ const BOOLEAN_FLAGS = new Set([
   "version",
   "help",
   "force",
+  "force-push",
   "no-fetch",
   "no-header",
   "save-local",
@@ -78,7 +82,10 @@ const VALUE_FLAGS = new Set([
   "include",
   "exclude",
   "branch",
+  "branch-prefix",
   "commit",
+  "mode",
+  "verify",
 ]);
 
 const COMMAND_ALLOWED_FLAGS = {
@@ -86,8 +93,9 @@ const COMMAND_ALLOWED_FLAGS = {
   remove: new Set(["cwd", "delete-files", "help"]),
   rm: new Set(["cwd", "delete-files", "help"]),
   pull: new Set(["cwd", "force", "no-fetch", "from-local", "local", "help"]),
-  push: new Set(["cwd", "branch", "commit", "remote", "dry-run", "force", "local", "help"]),
-  upstream: new Set(["cwd", "branch", "commit", "remote", "dry-run", "force", "local", "help"]),
+  push: new Set(["cwd", "branch", "commit", "remote", "force-push", "dry-run", "force", "local", "help"]),
+  upstream: new Set(["cwd", "branch", "commit", "remote", "force-push", "dry-run", "force", "local", "help"]),
+  reconcile: new Set(["cwd", "mode", "branch-prefix", "commit", "remote", "force-push", "dry-run", "no-fetch", "force", "verify", "json", "local", "help"]),
   watch: new Set(["cwd", "force", "poll", "update-manifest", "local", "help"]),
   check: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
   status: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
@@ -195,6 +203,7 @@ const COMMAND_MAX_POSITIONAL = {
   pull: 1,
   push: 1,
   upstream: 1,
+  reconcile: 1,
   watch: 1,
   check: 1,
   status: 1,
@@ -393,6 +402,7 @@ function main() {
       commitMessage: typeof flags.commit === "string" ? flags.commit : null,
       dryRun: Boolean(flags["dry-run"]),
       remote: Boolean(flags.remote),
+      forcePush: Boolean(flags["force-push"]),
       force: Boolean(flags.force),
       localOverride,
     });
@@ -409,10 +419,81 @@ function main() {
         if (r.branch) parts.push(`branch=${r.branch}`);
         if (r.isolatedWorktree) parts.push("worktree=isolated");
         if (r.remotePushed) parts.push("remote=pushed");
+        else if (r.remoteUpToDate) parts.push("remote=up-to-date");
         console.log(`graft push ${r.name}${r.dryRun ? " (dry-run)" : ""}: ${parts.join(" ")}`);
         if (r.prUrl) console.log(`  open PR: ${r.prUrl}`);
       }
     }
+    return;
+  }
+
+  if (cmd === "reconcile") {
+    const { cwd, hasManifest } = resolveCommandRoot(flags);
+    if (!hasManifest) {
+      if (flags.json) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              exitCode: 0,
+              mode: typeof flags.mode === "string" ? flags.mode : "both",
+              dryRun: Boolean(flags["dry-run"]),
+              changedLocal: false,
+              pushedUpstream: false,
+              hasConflicts: false,
+              hasErrors: false,
+              mounts: [],
+              verification: null,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+      }
+      return;
+    }
+    const name = positional[1] ?? null;
+    const wantRemote = Boolean(flags.remote);
+    const report = reconcileMounts(cwd, name, {
+      mode: typeof flags.mode === "string" ? flags.mode : "both",
+      branchPrefix: typeof flags["branch-prefix"] === "string" ? flags["branch-prefix"] : "graft/reconcile",
+      commitMessage: typeof flags.commit === "string" ? flags.commit : null,
+      remote: wantRemote,
+      forcePush: flags["force-push"] !== undefined ? Boolean(flags["force-push"]) : wantRemote,
+      dryRun: Boolean(flags["dry-run"]),
+      fetchRemote: !flags["no-fetch"],
+      force: Boolean(flags.force),
+      verify: typeof flags.verify === "string" ? flags.verify : null,
+      localOverride,
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      for (const m of report.mounts) {
+        const detail = [];
+        detail.push(`${m.initialState} -> ${m.action}`);
+        if (m.pull) {
+          detail.push(`pull(updated=${m.pull.updated.length},merged=${m.pull.merged.length},conflicts=${m.pull.conflicts.length})`);
+        }
+        if (m.push) {
+          const remoteTag = m.push.remotePushed ? ",remote=pushed" : m.push.remoteUpToDate ? ",remote=up-to-date" : "";
+          detail.push(`push(branch=${m.push.branch || "local"}${remoteTag})`);
+        }
+        if (m.reason) detail.push(m.reason);
+        console.log(`graft reconcile ${m.name}: ${detail.join(" | ")}`);
+        if (m.push?.prUrl) console.log(`  PR: ${m.push.prUrl}`);
+        for (const c of m.conflicts) console.error(`  CONFLICT: ${c}`);
+        if (m.error) console.error(`  ERROR: ${m.error}`);
+      }
+      if (report.verification) {
+        console.log(
+          `graft reconcile verify (${report.verification.command}): ${report.verification.ok ? "PASSED" : `FAILED (exit ${report.verification.exitCode})`}`,
+        );
+      }
+    }
+    if (report.exitCode !== 0) process.exit(report.exitCode);
     return;
   }
 

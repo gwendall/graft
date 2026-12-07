@@ -78,7 +78,10 @@ graft pull
 #    (Runs in an isolated Git worktree - never hijacks your active branch or another agent!)
 graft push ui-kit --branch graft/fix-composer --commit "fix(ui): smooth keyboard" --remote
 
-# 6. Audit drift & machine health (CI / AI-agent hooks)
+# 6. Autonomous bidirectional reconciliation (pull + 3-way merge + idempotent upstream PR branch)
+graft reconcile --remote --verify "pnpm test" --json
+
+# 7. Audit drift & machine health (CI / AI-agent hooks)
 graft check --json
 graft doctor
 ```
@@ -160,19 +163,41 @@ Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directori
 
 ---
 
-## Team Automation Recipe (GitHub Action Fan-Out)
+## Autonomous Bidirectional Reconciliation (`graft reconcile`)
 
-Want updates on `acme/design-system` to automatically open sync PRs in every consumer app? Drop this workflow in any consumer repo:
+Want a background GitHub Action or worker to detect drift and reconcile both directions automatically (upstream -> consumer PRs AND consumer edits -> upstream PRs)?
+
+Run a single command:
+
+```bash
+graft reconcile --remote --verify "pnpm test" --json
+```
+
+How `graft reconcile` handles each mount state:
+- `in-sync`: no-op (`exit 0`).
+- `behind`: pulls upstream updates cleanly (`changedLocal: true`) and runs `--verify`.
+- `local-edits`: pushes local edits to a deterministic upstream PR branch (`graft/reconcile/<mount>`) using an isolated worktree. Re-running while the same edits remain unmerged checks the remote tree hash first and skips redundant force-pushes (`remoteUpToDate: true`).
+- `diverged`: runs a real Git 3-way merge pull first; if clean and net local edits remain, pushes the merged result upstream (`merged-and-pushed`). If any file conflicts, stops immediately without pushing (`exit 2`).
+
+Deterministic exit codes for CI and AI agents:
+- `0`: converged cleanly (and `--verify` passed if provided)
+- `1`: structural, source, or runtime error
+- `2`: merge conflict markers present (human or AI conflict resolver needed)
+- `3`: `--verify` command failed after pull/merge
 
 ```yaml
-name: Sync grafted sources
+name: Graft Reconcile
 on:
   schedule:
-    - cron: "0 9 * * 1" # Weekly Monday morning (or trigger via repository_dispatch)
+    - cron: "*/30 * * * *"
+  repository_dispatch:
+    types: [graft-upstream-updated]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
-  sync:
+  reconcile:
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,12 +207,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npx graft-sync pull
-      - uses: peter-evans/create-pull-request@v7
-        with:
-          branch: chore/graft-sync
-          commit-message: "chore: sync grafted sources"
-          title: "chore: sync grafted sources"
+      - run: npx github:gwendall/graft reconcile --remote --json > reconcile.json
 ```
 
 ---
@@ -225,6 +245,7 @@ import {
   addMount,
   pullMount,
   pushMount,
+  reconcileMounts,
   checkMounts,
   doctorMounts,
   watchMounts,
@@ -235,6 +256,7 @@ import {
 addMount(cwd, { name: "ui-kit", repo: "acme/design-system", from: "packages/ui/src", to: "src/vendor/ui-kit" });
 pullMount(cwd, { mountName: "ui-kit" });
 pushMount(cwd, { mountName: "ui-kit", branch: "graft/fix-ui", commitMessage: "fix(ui): polish", remote: true });
+const reconciled = reconcileMounts(cwd, { remote: true, verify: "pnpm test" });
 const report = checkMounts(cwd);
 const health = doctorMounts(cwd);
 const watcher = watchMounts(cwd, { pollIntervalMs: 350, onEvent: console.log });

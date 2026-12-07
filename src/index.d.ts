@@ -58,6 +58,7 @@ export interface PushMountOptions {
   commitMessage?: string | null;
   dryRun?: boolean;
   remote?: boolean;
+  forcePush?: boolean;
   force?: boolean;
   localOverride?: string | null;
 }
@@ -72,10 +73,74 @@ export interface PushMountResult {
   commit: string | null;
   committed?: boolean;
   remotePushed: boolean;
+  remoteUpToDate?: boolean;
   prUrl: string | null;
   isolatedWorktree?: boolean;
   pushedToTrackedRef?: boolean;
   resolvedVia: string;
+}
+
+export type ReconcileMode = "both" | "pull" | "push";
+
+export interface ReconcileOptions {
+  mountName?: string | null;
+  mode?: ReconcileMode;
+  branchPrefix?: string;
+  commitMessage?: string | null;
+  remote?: boolean;
+  forcePush?: boolean;
+  dryRun?: boolean;
+  fetchRemote?: boolean;
+  force?: boolean;
+  verify?: string | null;
+  localOverride?: string | null;
+}
+
+export interface ReconcileMountResult {
+  name: string;
+  repo: string;
+  from: string;
+  to: string;
+  ref: string;
+  initialState: CheckMountReport["state"];
+  finalState: CheckMountReport["state"];
+  action:
+    | "noop"
+    | "pulled"
+    | "pushed"
+    | "merged-and-pushed"
+    | "would-pull"
+    | "would-push"
+    | "would-merge-and-push"
+    | "skipped"
+    | "conflict"
+    | "error";
+  reason: string | null;
+  pull: PullMountResult | null;
+  push: PushMountResult | null;
+  conflicts: string[];
+  error: string | null;
+}
+
+export interface ReconcileVerificationResult {
+  ran: boolean;
+  ok: boolean;
+  command: string;
+  exitCode: number | null;
+  output: string;
+}
+
+export interface ReconcileReport {
+  ok: boolean;
+  exitCode: 0 | 1 | 2 | 3;
+  mode: ReconcileMode;
+  dryRun: boolean;
+  changedLocal: boolean;
+  pushedUpstream: boolean;
+  hasConflicts: boolean;
+  hasErrors: boolean;
+  mounts: ReconcileMountResult[];
+  verification: ReconcileVerificationResult | null;
 }
 
 export interface CheckMountReport {
@@ -152,6 +217,8 @@ export function pullMount(cwd: string, mountName?: string | null, opts?: PullMou
 export function pullMount(cwd: string, opts: PullMountOptions): PullMountResult[];
 export function pushMount(cwd: string, mountName?: string | null, opts?: PushMountOptions): PushMountResult[];
 export function pushMount(cwd: string, opts: PushMountOptions): PushMountResult[];
+export function reconcileMounts(cwd: string, mountName?: string | null, opts?: ReconcileOptions): ReconcileReport;
+export function reconcileMounts(cwd: string, opts: ReconcileOptions): ReconcileReport;
 export function checkMounts(
   cwd: string,
   opts?: { mountName?: string | null; fetchRemote?: boolean; fromLocal?: boolean; localOverride?: string | null },
