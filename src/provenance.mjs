@@ -313,9 +313,11 @@ export function hashCanonicalBuffer(buf, relPath, { stripHeader = true } = {}) {
 
 /**
  * Returns true if a non-binary buffer contains unresolved Git 3-way conflict markers
- * in valid `<<<<<<<` -> `=======` -> `>>>>>>>` order.
- * For Markdown/MDX files, ignores lines inside fenced code blocks (``` / ~~~) to avoid
- * false positives on documentation illustrating conflict markers.
+ * in valid `<<<<<<<` -> `=======` -> `>>>>>>>` order (supporting both labeled and bare markers).
+ * For Markdown/MDX files, ignores generic conflict examples inside properly closed fenced code
+ * blocks (``` / ~~~) per CommonMark §4.5, while STILL detecting real graft merge conflicts
+ * (`<<<<<<< local:...` / `>>>>>>> upstream@...`) inside code blocks and never letting unclosed
+ * or inline backtick spans blind the rest of the document.
  */
 export function hasConflictMarkers(buf, relPath = "") {
   if (!buf || isBinaryBuffer(buf)) return false;
@@ -326,35 +328,75 @@ export function hasConflictMarkers(buf, relPath = "") {
 
   let fenceChar = null;
   let fenceLen = 0;
+  let fenceStartIdx = -1;
   let stage = 0; // 0 = waiting for <<<<<<<, 1 = waiting for =======, 2 = waiting for >>>>>>>
+  let graftFenceStage = 0; // detects real graft-emitted conflict markers even inside closed Markdown fences
 
-  for (const line of lines) {
+  const scanPlain = (startIdx) => {
+    let s = 0;
+    for (let i = startIdx; i < lines.length; i++) {
+      const line = lines[i];
+      if (s === 0 && /^<{7}(?:\s|$)/.test(line)) {
+        s = 1;
+      } else if (s === 1 && /^={7}$/.test(line)) {
+        s = 2;
+      } else if (s === 2 && /^>{7}(?:\s|$)/.test(line)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (isMarkdown) {
       const fenceMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})/);
       if (fenceMatch) {
         const ch = fenceMatch[1][0];
         const len = fenceMatch[1].length;
+        const rest = line.slice(fenceMatch[0].length);
         if (!fenceChar) {
-          fenceChar = ch;
-          fenceLen = len;
-          continue;
-        }
-        if (ch === fenceChar && len >= fenceLen && line.slice(fenceMatch[0].length).trim() === "") {
+          // CommonMark §4.5: backtick fence info strings cannot contain backticks (prevents ```inline``` spans opening a fence),
+          // and never open a fence mid-conflict so conflicts spanning fence openers cannot be hidden.
+          if (stage === 0 && (ch !== "`" || !rest.includes("`"))) {
+            fenceChar = ch;
+            fenceLen = len;
+            fenceStartIdx = i;
+            graftFenceStage = 0;
+            continue;
+          }
+        } else if (ch === fenceChar && len >= fenceLen && rest.trim() === "") {
           fenceChar = null;
           fenceLen = 0;
+          fenceStartIdx = -1;
+          graftFenceStage = 0;
           continue;
         }
       }
-      if (fenceChar) continue;
+      if (fenceChar) {
+        if (graftFenceStage === 0 && /^<{7}\s+local:/.test(line)) {
+          graftFenceStage = 1;
+        } else if (graftFenceStage === 1 && /^={7}$/.test(line)) {
+          graftFenceStage = 2;
+        } else if (graftFenceStage === 2 && /^>{7}\s+upstream@/.test(line)) {
+          return true;
+        }
+        continue;
+      }
     }
 
-    if (stage === 0 && /^<{7}\s/.test(line)) {
+    if (stage === 0 && /^<{7}(?:\s|$)/.test(line)) {
       stage = 1;
     } else if (stage === 1 && /^={7}$/.test(line)) {
       stage = 2;
-    } else if (stage === 2 && /^>{7}\s/.test(line)) {
+    } else if (stage === 2 && /^>{7}(?:\s|$)/.test(line)) {
       return true;
     }
+  }
+
+  // If a Markdown fence was never closed, re-scan from the opener without fence-skipping
+  if (isMarkdown && fenceChar && fenceStartIdx >= 0) {
+    return scanPlain(fenceStartIdx + 1);
   }
   return false;
 }

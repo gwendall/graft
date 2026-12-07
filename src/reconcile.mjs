@@ -139,12 +139,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   // Phase 1: Pull / 3-way merge locally & plan upstream pushes
   for (const r of initialReports) {
     const mountConfig = manifest.mounts[r.name] ?? {};
-    const effectiveMode =
-      mountConfig.mode === "pull" && mode === "both"
-        ? "pull"
-        : mountConfig.mode === "pull" && mode === "push" && !force
-          ? "pull"
-          : mode;
+    const effectiveMode = mountConfig.mode === "pull" && mode === "both" ? "pull" : mode;
 
     const base = {
       name: r.name,
@@ -164,6 +159,15 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
     if (r.state === "in-sync") {
       mountResults.push(base);
+      continue;
+    }
+
+    if (mountConfig.mode === "pull" && mode === "push" && !force) {
+      mountResults.push({
+        ...base,
+        action: "skipped",
+        reason: 'mount is pull-only (mode: "pull" in graft.json)',
+      });
       continue;
     }
 
@@ -437,16 +441,24 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           localOverride,
         });
 
-        // Modify/delete conflict (file edited locally but deleted upstream -> still diverged!)
-        if (postCheck.state === "diverged") {
+        // Modify/delete conflict (file edited or forked locally but deleted upstream -> still diverged or behind!)
+        if (
+          postCheck.state === "diverged" ||
+          (postCheck.state === "behind" &&
+            ((pullRes.keptLocal?.length ?? 0) > 0 || (postCheck.upstreamDeleted?.length ?? 0) > 0))
+        ) {
           hasConflicts = true;
+          const conflictFiles =
+            (postCheck.upstreamDeleted?.length ?? 0) > 0
+              ? [...postCheck.upstreamDeleted]
+              : [...(pullRes.keptLocal || [])];
           mountResults.push({
             ...base,
-            finalState: "diverged",
+            finalState: postCheck.state,
             action: "conflict",
-            reason: "modify/delete conflict (file modified locally but deleted upstream)",
+            reason: "modify/delete conflict (file modified/forked locally but deleted upstream)",
             pull: pullRes,
-            conflicts: [...new Set([...(pullRes.keptLocal || []), ...(postCheck.upstreamDeleted || [])])],
+            conflicts: conflictFiles,
           });
           continue;
         }

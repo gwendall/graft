@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
+  isFileRepoUrl,
   isForkedFile,
   isLocalRepoPath,
   matchesPatterns,
@@ -235,9 +236,9 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
         `Mount "${name}" has a machine-specific "local" field in graft.json ("${mount.local}"). Consider removing it and using \`graft link ${name} <path>\` so graft.json stays portable across teammates.`,
       );
     }
-    if (mount.repo && isLocalRepoPath(mount.repo)) {
+    if (mount.repo && (isLocalRepoPath(mount.repo) || isFileRepoUrl(mount.repo))) {
       warnings.push(
-        `Mount "${name}" has a machine-specific local path in "repo" ("${mount.repo}"). Use a portable repo slug and \`graft link ${name} <path>\` instead.`,
+        `Mount "${name}" has a machine-specific local path or file:// URL in "repo" ("${mount.repo}"). Use a portable repo slug and \`graft link ${name} <path>\` instead.`,
       );
     }
 

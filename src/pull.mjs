@@ -8,6 +8,7 @@ import {
   findCaseInsensitiveMatch,
   findDirCaseBlocker,
   findMismatchedAncestorDir,
+  isFileRepoUrl,
   isLocalRepoPath,
   joinSourceRelPath,
   matchesPatterns,
@@ -78,7 +79,16 @@ export function addMount(cwd, opts) {
   }
   assertValidMountName(name);
   assertSafeSubpath(cwd, to, "mount.to");
-  if (repo) assertSafeRepoSpec(repo);
+  const repoIsLocalPath = Boolean(repo && isLocalRepoPath(repo));
+  if (repo) {
+    if (repoIsLocalPath) {
+      if (typeof repo !== "string" || repo.trim().length === 0 || repo.includes("\0")) {
+        throw new Error(`Unsafe repo path "${String(repo)}".`);
+      }
+    } else {
+      assertSafeRepoSpec(repo);
+    }
+  }
   if (ref) assertSafeGitRef(ref);
   if (mode !== undefined && mode !== "both" && mode !== "pull") {
     throw new Error(`Invalid mount mode "${String(mode)}": expected "both" or "pull".`);
@@ -113,7 +123,11 @@ export function addMount(cwd, opts) {
 
     // If caller passed a local filesystem path in `repo`, store it privately in `.graft.local.json`
     // and derive a portable repo slug so machine paths never leak into committed `graft.json`.
-    const repoIsLocalPath = Boolean(repo && isLocalRepoPath(repo));
+    if (local && repoIsLocalPath && path.resolve(cwd, local) !== path.resolve(cwd, repo)) {
+      throw new Error(
+        `Conflicting local paths passed in both --repo ("${repo}") and --local ("${local}"). Pass a portable repo slug for --repo (e.g. owner/repo) alongside --local.`,
+      );
+    }
     const effectiveLocal = local || (repoIsLocalPath ? repo : null);
     const absLocal = effectiveLocal ? path.resolve(cwd, effectiveLocal) : null;
     if (absLocal && !fs.existsSync(absLocal)) {
@@ -122,11 +136,16 @@ export function addMount(cwd, opts) {
 
     let resolvedRepo = repoIsLocalPath ? null : repo;
     if (!resolvedRepo && absLocal) {
+      const detectedSlug = isGitRepo(absLocal) ? detectRepoSlug(absLocal) : null;
+      const safeSlug =
+        detectedSlug && !isLocalRepoPath(detectedSlug) && !isFileRepoUrl(detectedSlug) && !/\s/.test(detectedSlug)
+          ? detectedSlug
+          : null;
       const fallbackSlug = path
         .basename(absLocal)
         .replace(/\s+/g, "-")
         .replace(/^-+/, "");
-      resolvedRepo = (isGitRepo(absLocal) && detectRepoSlug(absLocal)) || fallbackSlug || "local-repo";
+      resolvedRepo = safeSlug || fallbackSlug || "local-repo";
     }
 
     const detectedLocalDir =

@@ -914,7 +914,8 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 remotePushed = false;
                 remoteUpToDate = true;
               } else {
-                const pushArgs = allowForcePushBranch ? ["push", "--force", "-u", "origin", branch] : ["push", "-u", "origin", branch];
+                const refspec = `refs/heads/${branch}:refs/heads/${branch}`;
+                const pushArgs = allowForcePushBranch ? ["push", "--force", "-u", "origin", refspec] : ["push", "-u", "origin", refspec];
                 runGit(pushArgs, wtDir);
                 remotePushed = true;
               }
@@ -993,7 +994,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           }
           if (wantRemotePush && upstreamIsGit) {
             const targetBranch = branch || getCurrentBranch(srcRepoDir);
-            runGit(["push", "-u", "origin", targetBranch], srcRepoDir);
+            runGit(["push", "-u", "origin", `refs/heads/${targetBranch}:refs/heads/${targetBranch}`], srcRepoDir);
             remotePushed = true;
             prUrl = formatPrUrl(getRemoteUrl(srcRepoDir, "origin"), targetBranch);
           }

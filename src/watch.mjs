@@ -131,7 +131,7 @@ export function watchMounts(
         for (const f of upFiles) {
           const dPath = path.join(dstRoot, f);
           if (!exactPathExists(dstRoot, f)) {
-            if (isForkedFile(f, mount) && knownHashes.has(f)) {
+            if (isForkedFile(f, mount)) {
               forkedDeferred.add(f);
               continue;
             }
@@ -142,7 +142,7 @@ export function watchMounts(
             const lh = hashCanonicalBuffer(fs.readFileSync(dPath), f, { stripHeader });
             const uh = hashCanonicalBuffer(fs.readFileSync(path.join(srcRoot, f)), f, { stripHeader });
             if (lh !== uh) {
-              if (isForkedFile(f, mount) && knownHashes.has(f)) {
+              if (isForkedFile(f, mount)) {
                 forkedDeferred.add(f);
                 continue;
               }
@@ -339,8 +339,9 @@ export function watchMounts(
             return;
           }
           if (!dstStat.isFile()) {
-            const wasSkipped = lastSkippedKey.delete(rel);
+            const wasSkipped = lastSkippedKey.delete(rel) || forkedSkippedKey.delete(rel);
             knownHashes.delete(rel);
+            lastSeenFiles.delete(rel);
             if (wasSkipped && updateManifest) {
               persistManifestIfRequested(rel, null, null, { removed: true });
             }
@@ -353,6 +354,7 @@ export function watchMounts(
             fs.unlinkSync(dstPath);
             removeEmptyParents(path.dirname(dstPath), dstRoot);
             knownHashes.delete(rel);
+            lastSeenFiles.delete(rel);
             lastSkippedKey.delete(rel);
             forkedSkippedKey.delete(rel);
             persistManifestIfRequested(rel, null, null, { removed: true });
@@ -366,8 +368,9 @@ export function watchMounts(
             }
           }
         } else {
-          const wasSkipped = lastSkippedKey.delete(rel);
+          const wasSkipped = lastSkippedKey.delete(rel) || forkedSkippedKey.delete(rel);
           knownHashes.delete(rel);
+          lastSeenFiles.delete(rel);
           if (wasSkipped && updateManifest) {
             persistManifestIfRequested(rel, null, null, { removed: true });
           }
@@ -417,17 +420,20 @@ export function watchMounts(
         const exactBlockingPath = assertSafeSubpath(dstRoot, blockRel, "destination file");
         const blockHash = hashCanonicalBuffer(fs.readFileSync(exactBlockingPath), blockRel, { stripHeader });
         const expectedBlock = knownHashes.get(blockRel);
-        if (force || (expectedBlock && blockHash === expectedBlock)) {
+        const blockForkedModified = isForkedFile(blockRel, mount) && (!expectedBlock || blockHash !== expectedBlock);
+        if (!blockForkedModified && (force || (expectedBlock && blockHash === expectedBlock))) {
           fs.unlinkSync(exactBlockingPath);
           removeEmptyParents(path.dirname(exactBlockingPath), dstRoot);
           knownHashes.delete(blockRel);
           lastSkippedKey.delete(blockRel);
+          forkedSkippedKey.delete(blockRel);
           persistManifestIfRequested(blockRel, null, null, { removed: true });
           onEvent({ type: "removed", mount: name, file: blockRel });
         } else {
           const skipKey = `file-ancestor:${blockHash}`;
-          if (lastSkippedKey.get(rel) !== skipKey) {
-            lastSkippedKey.set(rel, skipKey);
+          const tracker = blockForkedModified ? forkedSkippedKey : lastSkippedKey;
+          if (tracker.get(rel) !== skipKey) {
+            tracker.set(rel, skipKey);
             onEvent({ type: "skipped-dirty", mount: name, file: rel });
           }
           return;
@@ -456,7 +462,18 @@ export function watchMounts(
           // Handle Dir -> File swap cleanly (including case-changed `Foo/` -> `foo`) in BOTH `fs` and `--poll` modes:
           // if every file inside `actualDstPath` is a clean tracked file whose upstream counterpart is gone, clear it!
           const insideFiles = walkFilteredFiles(actualDstPath);
-          let canReplaceDir = force || fs.readdirSync(actualDstPath).length === 0;
+          const hasModifiedForkInside = insideFiles.some((subRel) => {
+            const fullRel = `${actualDstRel}/${subRel}`;
+            if (!isForkedFile(fullRel, mount)) return false;
+            const expectedSub = knownHashes.get(fullRel);
+            const actualSubHash = hashCanonicalBuffer(
+              fs.readFileSync(path.join(actualDstPath, subRel)),
+              fullRel,
+              { stripHeader },
+            );
+            return !expectedSub || actualSubHash !== expectedSub;
+          });
+          let canReplaceDir = !hasModifiedForkInside && (force || fs.readdirSync(actualDstPath).length === 0);
           if (!canReplaceDir && insideFiles.length > 0) {
             let allCleanTracked = true;
             // Also verify no untracked hidden/excluded files exist inside actualDstPath
@@ -569,6 +586,7 @@ export function watchMounts(
       }
 
       lastSkippedKey.delete(rel);
+      forkedSkippedKey.delete(rel);
       const commit = getHeadCommit(srcRepoDir) || "local";
       const cleanFrom = mount.from.replace(/\/+$/, "");
       const sourceRelPath = !cleanFrom || cleanFrom === "." ? rel : `${cleanFrom}/${rel}`;
@@ -665,7 +683,7 @@ export function watchMounts(
         }
 
         const vacatingSet = new Set(preCandidates.map((c) => c.oldRel));
-        const deletionCandidates = new Set([...lastSeenFiles, ...lastSkippedKey.keys(), ...knownHashes.keys()]);
+        const deletionCandidates = new Set([...lastSeenFiles, ...lastSkippedKey.keys(), ...forkedSkippedKey.keys(), ...knownHashes.keys()]);
         for (const oldRel of deletionCandidates) {
           if (currentSet.has(oldRel) || vacatingSet.has(oldRel)) continue;
           if (!exactPathExists(dstRoot, oldRel)) continue;
@@ -673,7 +691,9 @@ export function watchMounts(
             const p = assertSafeSubpath(dstRoot, oldRel, "destination file");
             if (!fs.lstatSync(p).isFile()) continue;
             const lh = hashCanonicalBuffer(fs.readFileSync(p), oldRel, { stripHeader });
-            if (force || lh === knownHashes.get(oldRel)) {
+            const expectedOld = knownHashes.get(oldRel);
+            const oldForkedModified = isForkedFile(oldRel, mount) && (!expectedOld || lh !== expectedOld);
+            if (!oldForkedModified && (force || lh === expectedOld)) {
               vacatingSet.add(oldRel);
             }
           } catch {}
@@ -801,6 +821,17 @@ export function watchMounts(
             needsFullPass = true;
           } else {
             const rel = String(filename).replace(/\\/g, "/");
+            // Ignore in-place saves to excluded regular files (e.g. *.test.ts, .DS_Store) without triggering a full walk
+            if (!needsFullPass && !sourceMissing && !lastSeenFiles.has(rel) && !knownHashes.has(rel) && !matchesPatterns(rel, mount.include, mount.exclude)) {
+              try {
+                const candidate = assertSafeSubpath(srcRoot, rel, "source file");
+                if (exactPathExists(srcRoot, rel) && fs.lstatSync(candidate).isFile()) {
+                  return;
+                }
+              } catch {
+                // fall through to normal handling
+              }
+            }
             let fastPathOk = false;
             if (!needsFullPass && !sourceMissing && !warnedDirtyManifest && lastSeenFiles.has(rel) && pendingDirtyPaths.size < 32) {
               try {

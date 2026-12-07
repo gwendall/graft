@@ -44,6 +44,10 @@ export function isLocalRepoPath(repoSpec) {
   );
 }
 
+export function isFileRepoUrl(repoSpec) {
+  return typeof repoSpec === "string" && /^file:\/\//i.test(repoSpec.trim());
+}
+
 export function normalizePosixRel(p) {
   const norm = path.posix.normalize(String(p).replace(/\\/g, "/")).replace(/\/+$/g, "");
   if (norm === "." || norm === "") return ".";
@@ -68,11 +72,14 @@ export function pathsOverlap(a, b) {
  */
 export function findBlockingFileAncestor(dstRoot, dstPath) {
   const rootResolved = path.resolve(dstRoot);
+  const rootPrefix = rootResolved.endsWith(path.sep) ? rootResolved : `${rootResolved}${path.sep}`;
   let cur = path.dirname(path.resolve(dstPath));
-  while (cur.startsWith(rootResolved) && cur !== rootResolved) {
-    if (fs.existsSync(cur)) {
+  while (cur.startsWith(rootPrefix) && cur !== rootResolved) {
+    try {
       const st = fs.lstatSync(cur);
       if (st.isFile() || st.isSymbolicLink()) return cur;
+    } catch {
+      // path does not exist
     }
     cur = path.dirname(cur);
   }
@@ -160,6 +167,10 @@ export function assertNoSymlinkSegments(rootDir, targetPath, label = "path") {
 
 const GLOB_CACHE = new Map();
 const GLOB_CACHE_MAX = 2048;
+const MAX_BRACE_DEPTH = 3;
+const MAX_BRACE_GROUPS = 8;
+const MAX_WILDCARD_BRACE_GROUPS = 1;
+const MAX_WILDCARD_TOKENS = 12;
 
 function findBraceGroup(str, startIdx) {
   let depth = 0;
@@ -183,12 +194,16 @@ function findBraceGroup(str, startIdx) {
   return null;
 }
 
-function compileGlobBody(normalized) {
+function compileGlobBody(normalized, state, depth = 0) {
   let re = "";
   let i = 0;
   while (i < normalized.length) {
     const ch = normalized[i];
     if (ch === "*") {
+      state.wildcards += 1;
+      if (state.wildcards > MAX_WILDCARD_TOKENS) {
+        throw new Error(`Unsafe glob pattern "${state.raw}": too many wildcard tokens.`);
+      }
       if (normalized[i + 1] === "*") {
         if (normalized[i + 2] === "/") {
           re += "(?:.*/)?";
@@ -207,7 +222,25 @@ function compileGlobBody(normalized) {
     } else if (ch === "{") {
       const group = findBraceGroup(normalized, i);
       if (group) {
-        re += `(?:${group.parts.map((p) => compileGlobBody(p)).join("|")})`;
+        if (depth + 1 > MAX_BRACE_DEPTH) {
+          throw new Error(`Unsafe glob pattern "${state.raw}": brace nesting too deep.`);
+        }
+        state.braceGroups += 1;
+        if (state.braceGroups > MAX_BRACE_GROUPS) {
+          throw new Error(`Unsafe glob pattern "${state.raw}": too many brace groups.`);
+        }
+        const uniqueParts = [...new Set(group.parts)];
+        if (uniqueParts.length === 1) {
+          re += compileGlobBody(uniqueParts[0], state, depth);
+        } else {
+          if (uniqueParts.some((p) => p.includes("*"))) {
+            state.wildcardBraceGroups += 1;
+            if (state.wildcardBraceGroups > MAX_WILDCARD_BRACE_GROUPS) {
+              throw new Error(`Unsafe glob pattern "${state.raw}": repeated wildcard brace alternations are not allowed.`);
+            }
+          }
+          re += `(?:${uniqueParts.map((p) => compileGlobBody(p, state, depth + 1)).join("|")})`;
+        }
         i = group.endIdx + 1;
       } else {
         re += "\\{";
@@ -225,7 +258,8 @@ function compileGlobBody(normalized) {
 }
 
 /**
- * Minimal, dependency-free glob matcher supporting `*`, `**`, `?`, and `{a,b}` brace alternation.
+ * Minimal, dependency-free glob matcher supporting `*`, `**`, `?`, and `{a,b}` brace alternation,
+ * with strict complexity bounds to prevent catastrophic regex backtracking (ReDoS).
  */
 export function globToRegExp(pattern) {
   const cached = GLOB_CACHE.get(pattern);
@@ -234,7 +268,9 @@ export function globToRegExp(pattern) {
   if (normalized.startsWith("./")) normalized = normalized.slice(2);
   // Collapse redundant repeated `**/` or `**` segments to prevent regex backtracking
   normalized = normalized.replace(/(?:\*\*\/)+/g, "**/").replace(/\*{3,}/g, "**");
-  const compiled = new RegExp(`^${compileGlobBody(normalized)}$`);
+  const state = { raw: pattern, wildcards: 0, braceGroups: 0, wildcardBraceGroups: 0 };
+  const body = compileGlobBody(normalized, state, 0);
+  const compiled = new RegExp(`^${body}$`);
   if (GLOB_CACHE.size >= GLOB_CACHE_MAX) {
     GLOB_CACHE.clear();
   }

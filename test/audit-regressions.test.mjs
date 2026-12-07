@@ -23,6 +23,8 @@ import {
 import { threeWayMerge } from "../src/git.mjs";
 import { hashCanonicalBuffer } from "../src/provenance.mjs";
 
+process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
+
 const BIN_PATH = path.resolve(import.meta.dirname, "..", "bin", "graft.mjs");
 
 function git(args, cwd) {

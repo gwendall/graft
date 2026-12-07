@@ -25,6 +25,8 @@ import {
 const BIN = path.resolve(import.meta.dirname, "../bin/graft.mjs");
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version;
 
+process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
+
 function git(args, cwd) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
@@ -94,7 +96,7 @@ describe("audit hardening regressions (security, reconcile, forked, globs, prove
       // Doctor reports error (and warns about machine-specific repo path)
       const doc = doctorMounts(consumer);
       assert.equal(doc.ok, false);
-      assert.ok(doc.warnings.some((w) => w.includes('local path in "repo"')));
+      assert.ok(doc.warnings.some((w) => w.includes('in "repo"')));
 
       // Explicit GRAFT_ALLOW_MANIFEST_LOCAL=1 opt-in works when trusted
       process.env.GRAFT_ALLOW_MANIFEST_LOCAL = "1";
@@ -104,6 +106,40 @@ describe("audit hardening regressions (security, reconcile, forked, globs, prove
       } finally {
         delete process.env.GRAFT_ALLOW_MANIFEST_LOCAL;
       }
+
+      // 3. file:// URL in committed graft.json is ALSO blocked unless GRAFT_ALLOW_FILE_REMOTE=1 or GRAFT_ALLOW_MANIFEST_LOCAL=1
+      const bareSecret = path.join(root, "secret.git");
+      initGitRepo(bareSecret, { bare: true });
+      tampered.mounts.ui.repo = pathToFileURL(bareSecret).href;
+      tampered.mounts.ui.from = "src";
+      fs.writeFileSync(manifestPath, JSON.stringify(tampered, null, 2));
+      const prevAllowFile = process.env.GRAFT_ALLOW_FILE_REMOTE;
+      const prevAllowLocal = process.env.GRAFT_ALLOW_MANIFEST_LOCAL;
+      delete process.env.GRAFT_ALLOW_FILE_REMOTE;
+      delete process.env.GRAFT_ALLOW_MANIFEST_LOCAL;
+      try {
+        assert.throws(() => pullMount(consumer, "ui"), /Unsafe manifest "repo" file:\/\/ URL/);
+        assert.throws(() => checkMounts(consumer), /Unsafe manifest "repo" file:\/\/ URL/);
+      } finally {
+        if (prevAllowFile === undefined) delete process.env.GRAFT_ALLOW_FILE_REMOTE;
+        else process.env.GRAFT_ALLOW_FILE_REMOTE = prevAllowFile;
+        if (prevAllowLocal === undefined) delete process.env.GRAFT_ALLOW_MANIFEST_LOCAL;
+        else process.env.GRAFT_ALLOW_MANIFEST_LOCAL = prevAllowLocal;
+      }
+
+      // 4. addMount with local path containing spaces & local-path origin never leaks local path into graft.json!
+      const spacedUp = path.join(root, "My Local Upstream");
+      const consumerSpaced = path.join(root, "consumer-spaced");
+      initGitRepo(spacedUp);
+      git(["remote", "add", "origin", path.join(root, "some local bare.git")], spacedUp);
+      writeFile(path.join(spacedUp, "src/a.ts"), "export const x = 1;\n");
+      git(["add", "-A"], spacedUp);
+      git(["commit", "-m", "init"], spacedUp);
+      initGitRepo(consumerSpaced);
+      addMount(consumerSpaced, { name: "sp", repo: spacedUp, from: "src", to: "vendor/sp" });
+      const spManifest = readManifest(consumerSpaced);
+      assert.equal(spManifest.mounts.sp.repo, "My-Local-Upstream");
+      assert.equal(spManifest.mounts.sp.local, undefined);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -326,5 +362,99 @@ describe("audit hardening regressions (security, reconcile, forked, globs, prove
     // 5. CLI --version matches package.json dynamically
     const out = execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim();
     assert.equal(out, PKG_VERSION);
+  });
+
+  it("adversarial PR review regressions: ReDoS globs, conflict-marker bypasses, diverged+forked modify/delete, and --mode push on pull-only mount", () => {
+    // 1. ReDoS protection in globToRegExp (duplicate {**,**} collapses cleanly; repeated wildcard brace groups throw)
+    const t0 = Date.now();
+    assert.throws(() => globToRegExp("{*a*,*b*}".repeat(4) + "z"), /Unsafe glob pattern/);
+    assert.throws(() => globToRegExp("{a,{b,{c,{d,e}}}}"), /Unsafe glob pattern/);
+    assert.throws(() => globToRegExp("a*".repeat(15)), /Unsafe glob pattern/);
+    assert.equal(globToRegExp("{**,**}z").test("aaa"), false);
+    assert.ok(Date.now() - t0 < 500, "glob checks must finish instantaneously");
+
+    // 2. hasConflictMarkers catches bare markers, inline backticks, conflicts spanning fences, graft markers inside fences, and unclosed fences
+    assert.equal(hasConflictMarkers(Buffer.from("<<<<<<<\na\n=======\nb\n>>>>>>>\n"), "a.ts"), true);
+    assert.equal(
+      hasConflictMarkers(Buffer.from("```inline``` text\n<<<<<<< local\na\n=======\nb\n>>>>>>> upstream\n"), "README.md"),
+      true,
+    );
+    assert.equal(
+      hasConflictMarkers(Buffer.from("<<<<<<< local\n```js\nfoo()\n=======\n```ts\nbar()\n>>>>>>> upstream\n"), "README.md"),
+      true,
+    );
+    assert.equal(
+      hasConflictMarkers(
+        Buffer.from("```ts\n<<<<<<< local:vendor/kit/README.md\nconst a = 1;\n=======\nconst a = 2;\n>>>>>>> upstream@abcdef12\n```\n"),
+        "README.md",
+      ),
+      true,
+    );
+    assert.equal(
+      hasConflictMarkers(Buffer.from("```ts\nconst a = 1;\n<<<<<<< local\nx\n=======\ny\n>>>>>>> upstream\n"), "README.md"),
+      true,
+    );
+
+    // 3. reconcileMounts: diverged + forked upstream deletion flags conflict (exit 2), and --mode push never pulls pull-only mounts
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-adv-rec-"));
+    const bare = path.join(root, "origin.git");
+    const up = path.join(root, "up");
+    const consumer = path.join(root, "consumer");
+    try {
+      initGitRepo(bare, { bare: true });
+      initGitRepo(up);
+      git(["remote", "add", "origin", bare], up);
+      writeFile(path.join(up, "kit/alpha.ts"), "export const A = 1;\n");
+      writeFile(path.join(up, "kit/theme.ts"), 'export const COLOR = "blue";\n');
+      git(["add", "-A"], up);
+      git(["commit", "-m", "v1"], up);
+      git(["push", "-u", "origin", "main"], up);
+
+      initGitRepo(consumer);
+      addMount(consumer, {
+        name: "kit",
+        repo: pathToFileURL(bare).href,
+        from: "kit",
+        to: "vendor/kit",
+        forked: ["theme.ts"],
+      });
+      addMount(consumer, {
+        name: "pullonly",
+        repo: pathToFileURL(bare).href,
+        from: "kit",
+        to: "vendor/pullonly",
+        mode: "pull",
+      });
+
+      // Consumer edits alpha.ts identically to upstream v2 AND customizes forked theme.ts
+      const cAlpha = path.join(consumer, "vendor/kit/alpha.ts");
+      writeFile(cAlpha, fs.readFileSync(cAlpha, "utf8").replace("A = 1", "A = 2"));
+      const cTheme = path.join(consumer, "vendor/kit/theme.ts");
+      writeFile(cTheme, fs.readFileSync(cTheme, "utf8").replace("blue", "red"));
+
+      // Upstream updates alpha.ts to A = 2 and deletes theme.ts
+      writeFile(path.join(up, "kit/alpha.ts"), "export const A = 2;\n");
+      fs.unlinkSync(path.join(up, "kit/theme.ts"));
+      git(["add", "-A"], up);
+      git(["commit", "-m", "v2"], up);
+      git(["push", "origin", "main"], up);
+
+      // (a) --mode push on pull-only mount MUST skip without modifying local files!
+      const pushOnlyRes = reconcileMounts(consumer, "pullonly", { mode: "push", remote: false });
+      assert.equal(pushOnlyRes.ok, true);
+      assert.equal(pushOnlyRes.changedLocal, false);
+      assert.equal(pushOnlyRes.mounts[0].action, "skipped");
+      assert.match(fs.readFileSync(path.join(consumer, "vendor/pullonly/alpha.ts"), "utf8"), /A = 1/);
+
+      // (b) diverged kit mount converges alpha.ts and MUST still flag modify/delete conflict on forked theme.ts!
+      const divRes = reconcileMounts(consumer, "kit", { mode: "both", remote: false });
+      assert.equal(divRes.ok, false);
+      assert.equal(divRes.exitCode, 2);
+      assert.equal(divRes.hasConflicts, true);
+      assert.equal(divRes.mounts[0].action, "conflict");
+      assert.deepEqual(divRes.mounts[0].conflicts, ["theme.ts"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

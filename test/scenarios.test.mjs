@@ -22,6 +22,8 @@ import {
   watchMounts,
 } from "../src/index.mjs";
 
+process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
+
 const BIN_PATH = path.resolve(import.meta.dirname, "..", "bin", "graft.mjs");
 
 function git(args, cwd) {

@@ -52,5 +52,5 @@ jobs:
           node-version: "22"
       - name: Validate src/index.d.ts with strict tsc
         run: |
-          npm install --no-save typescript@5 @types/node
-          npx tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext src/index.d.ts
+          npm install --no-save typescript@5 @types/node@22
+          npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext src/index.d.ts

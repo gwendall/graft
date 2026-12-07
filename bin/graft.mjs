@@ -2,6 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isLocalRepoPath } from "../src/files.mjs";
 import {
   addMount,
   checkMounts,
@@ -281,9 +282,11 @@ function main() {
   if (cmd === "add") {
     const { cwd } = resolveCommandRoot(flags, { preferGitRoot: true });
     const name = positional[1];
+    const rawRepo = typeof flags.repo === "string" ? flags.repo : undefined;
+    const resolvedRepoArg = rawRepo && isLocalRepoPath(rawRepo) ? path.resolve(invokeCwd, rawRepo) : rawRepo;
     const results = addMount(cwd, {
       name,
-      repo: typeof flags.repo === "string" ? flags.repo : undefined,
+      repo: resolvedRepoArg,
       local: localOverride ?? undefined,
       from: typeof flags.from === "string" ? flags.from : undefined,
       to: typeof flags.to === "string" ? flags.to : undefined,

@@ -37,7 +37,7 @@ The core idea (vendoring a source folder) is intentionally simple. The reason al
 ### Can a malicious PR tamper with `graft.json` to read or overwrite arbitrary files on a developer's machine or CI runner?
 
 **No.**
-- Committed `"local"` paths and direct local filesystem paths in `"repo"` inside `graft.json` are **refused by default** (`Unsafe manifest "local" redirect` / `Unsafe manifest "repo" local path`). Local repo links live strictly outside Git in machine-local `~/.config/graft/links.json` (or `$XDG_CONFIG_HOME/graft/links.json`) or gitignored `.graft.local.json`.
+- Committed `"local"` paths, direct local filesystem paths in `"repo"`, and `file://` URLs inside `graft.json` are **refused by default** (`Unsafe manifest "local" redirect` / `Unsafe manifest "repo" local path` / `Unsafe manifest "repo" file:// URL`). Local repo links live strictly outside Git in machine-local `~/.config/graft/links.json` (or `$XDG_CONFIG_HOME/graft/links.json`) or gitignored `.graft.local.json`.
 - `mount.repo`, `mount.ref`, `mount.commit`, and `--branch` are validated against Git option injection (leading `-`, whitespace, `..`, `@{`, unsupported URL schemes).
 - Mount names are validated at `graft add` time so they cannot smuggle invalid Git refs (`..`, `.lock`, prototype keys `__proto__` / `constructor`).
 

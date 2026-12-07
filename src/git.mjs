@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { isLocalRepoPath } from "./files.mjs";
+import { isFileRepoUrl, isLocalRepoPath } from "./files.mjs";
 import { normalizeRepoKey, resolveLocalLink } from "./links.mjs";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -668,7 +668,7 @@ export function withTempWorktree(repoDir, { ref = "HEAD", branch = null }, fn) {
   const outerDir = fs.mkdtempSync(path.join(os.tmpdir(), "graft-wt-"));
   const wtDir = path.join(outerDir, "wt");
   const args = branch
-    ? ["worktree", "add", "--force", "-B", branch, wtDir, ref]
+    ? ["worktree", "add", "--force", "--no-track", "-B", branch, wtDir, ref]
     : ["worktree", "add", "--force", "--detach", wtDir, ref];
   try {
     runGit(args, repoDir);
@@ -703,7 +703,14 @@ export function resolveSourceRepo(
     );
   }
 
-  // Direct local paths inside committed `mount.repo` are blocked by default (same trust boundary as `mount.local`)
+  // Direct local paths and `file://` URLs inside committed `mount.repo` are blocked by default
+  // (same trust boundary as `mount.local` so untrusted manifests cannot read/write arbitrary local repos).
+  if (isFileRepoUrl(repoSpec) && process.env.GRAFT_ALLOW_MANIFEST_LOCAL !== "1" && process.env.GRAFT_ALLOW_FILE_REMOTE !== "1") {
+    throw new Error(
+      `Unsafe manifest "repo" file:// URL ("${repoSpec}") in graft.json for mount "${mountName}". Committed manifests cannot point to arbitrary local Git repositories; use \`graft link ${mountName || "repo"} <path>\` or .graft.local.json (or set GRAFT_ALLOW_FILE_REMOTE=1 / GRAFT_ALLOW_MANIFEST_LOCAL=1 if you explicitly trust this manifest).`,
+    );
+  }
+
   if (isLocalRepoPath(repoSpec)) {
     if (process.env.GRAFT_ALLOW_MANIFEST_LOCAL !== "1") {
       throw new Error(
