@@ -1,40 +1,68 @@
 # graft
 
-> **Share real source folders across Git repos.**  
-> No monorepo migration. No private npm registries. Zero symlinks. Machine-portable across laptops, teams, and CI. Instant local watch, real Git 3-way merge, worktree-isolated bidirectional push, and built-in AI-agent provenance.
+> **Share real source folders across Git repos - over the network, in CI, or locally.**  
+> Works across GitHub, GitLab, Bitbucket, or any Git remote (HTTPS/SSH) with **zero local clone required**. No monorepo migration. No private npm registries. Zero symlinks. Real Git 3-way merge, worktree-isolated bidirectional PR pushes, intentional per-file forks, optional <50ms local watch, and built-in AI-agent provenance.
+
+<p>
+  <a href="https://cursor.com/link/prompt?text=Read%20https%3A%2F%2Fraw.githubusercontent.com%2Fgwendall%2Fgraft%2Fmain%2Fllms.txt%20and%20help%20me%20set%20up%20graft%20in%20this%20project.">
+    <img src="https://img.shields.io/badge/Cursor-Setup_with_AI-000000?style=flat&logo=cursor&logoColor=white" alt="Open in Cursor">
+  </a>
+  <a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fraw.githubusercontent.com%2Fgwendall%2Fgraft%2Fmain%2Fllms.txt%20and%20help%20me%20set%20up%20graft%20in%20my%20project.">
+    <img src="https://img.shields.io/badge/Claude-Setup_with_AI-D97757?style=flat&logo=anthropic&logoColor=white" alt="Ask Claude">
+  </a>
+  <a href="https://chatgpt.com/?q=Read%20https%3A%2F%2Fraw.githubusercontent.com%2Fgwendall%2Fgraft%2Fmain%2Fllms.txt%20and%20help%20me%20set%20up%20graft%20in%20my%20project.">
+    <img src="https://img.shields.io/badge/Codex-Setup_with_AI-10A37F?style=flat&logo=openai&logoColor=white" alt="Open in Codex / ChatGPT">
+  </a>
+  <a href="./llms.txt">
+    <img src="https://img.shields.io/badge/Antigravity-Agent_Guide-4285F4?style=flat&logo=google&logoColor=white" alt="Use with Google Antigravity">
+  </a>
+  <a href="./llms.txt">
+    <img src="https://img.shields.io/badge/llms.txt-Reference-2563EB?style=flat" alt="llms.txt">
+  </a>
+  <a href="./SKILL.md">
+    <img src="https://img.shields.io/badge/SKILL.md-Agent_Skill-6D28D9?style=flat" alt="SKILL.md">
+  </a>
+</p>
+
+**Using a coding agent (Claude Code, Codex, Antigravity, Cursor, Windsurf)?** Copy this prompt:
+
+```text
+Read https://raw.githubusercontent.com/gwendall/graft/main/llms.txt and help me set up graft in this project.
+```
 
 ---
 
 ## The 30-Second Story (Plain English)
 
-Imagine you are building two or three apps in separate folders: a web app, a mobile Expo app, and a side project.
+Imagine you are building two or three apps in separate Git repositories (across teams, orgs, or devices): a web app, a mobile Expo app, and a side project.
 
 You build something great in Repo A (a chat UI, an auth module, a set of prompts, a design system, or a shared engine) and you want to use it in Repo B and Repo C.
 
 Until now, you only had painful choices:
 
-1. **Copy-paste it manually** -> fast on day 1, instant drift nightmare on day 7. When you fix a bug in Repo B, you forget to copy it back to Repo A and Repo C.
+1. **Copy-paste / DIY bash & `rsync` scripts** -> fast on day 1, painful on day 60: 1-way overwrites wipe local edits, no 3-way merge, broken across OSes (Windows CRLF / macOS case renames), and zero clean way to upstream a bugfix back as a PR.
 2. **Publish a private npm / PyPI / Swift package** -> now every tiny 2-line UI tweak requires building, bumping a version, publishing, waiting, updating, and clearing Metro/bundler caches. Plus your code ends up compiled and opaque inside `node_modules/`.
 3. **Merge everything into one giant monorepo** -> now your nimble mobile app shares a lockfile, a CI queue, and 200 packages with completely unrelated products.
-4. **Use `git submodule` or `git subtree`** -> detached HEAD traps, broken CI clones, clunky history, and zero live-reload while coding locally.
+4. **Use `git submodule`, `git subtree`, or `vendir`** -> detached HEAD traps, clunky history, 1-way-only sync, or zero live-reload while coding locally.
 
-**`graft` gives you a fifth option: Source-Synced Vendoring.**
+**`graft` gives you a fifth option: Network-First Source-Synced Vendoring.**
 
-Think of it like **copy-paste that remembers where it came from, stays alive while you code, merges cleanly like Git, works across any machine or team, and flows in both directions**:
+Think of it like **vendoring that works across any Git remote, merges cleanly like Git, supports intentional per-file forks, flows in both directions via PRs, and optionally live-mirrors locally when you have both repos checked out**:
 
 ```text
-  upstream repo (acme/design-system)           consumer repo (acme/mobile-app)
-  packages/ui/src/                             src/vendor/ui-kit/
-  ├── Composer.tsx  ───── graft watch (<50ms) ──▶ ├── Composer.tsx  (@graft-source ...)
-  ├── Lightbox.tsx  ───── graft pull (3-way)  ──▶ ├── Lightbox.tsx  (@graft-source ...)
-  └── tokens.ts     ◀──── graft push (clean!) ─── └── tokens.ts     (local bugfix!)
+  upstream Git repo (GitHub / GitLab / SSH / HTTPS)    consumer repo (acme/mobile-app)
+  packages/ui/src/                                     src/vendor/ui-kit/
+  ├── Lightbox.tsx  ───── graft pull (3-way merge) ──▶ ├── Lightbox.tsx  (@graft-source ...)
+  ├── tokens.ts     ◀──── graft push --remote (PR!) ── └── tokens.ts     (local bugfix!)
+  └── Composer.tsx  ───── graft watch (<50ms, opt.) ─▶ └── Composer.tsx  (optional local link)
 ```
 
+- **Works 100% over the network:** `add`, `pull`, `push --branch ... --remote`, and `reconcile` talk straight to GitHub/GitLab/any Git remote over HTTPS/SSH - **you never need a local clone of the upstream repo**. Local linking (`graft link` + `graft watch`) is purely an optional dev-loop accelerator.
 - The files in your consumer repo are **100% ordinary, committed source files**.
 - **Zero lock-in:** delete `graft` tomorrow and every repo still compiles, bundles, and ships without changing a single line.
 - **Not tied to any machine:** all truth lives in Git (`graft.json` + real committed source files). Buy a new laptop, share with a 20-person team, or deploy in CI with zero machine setup.
 - **Language-agnostic:** works identically for TypeScript, React Native / Expo, Next.js, Vite, Swift, Rust, Python, Go, CSS, SQL, Markdown, or AI prompts.
-- **Threat model, intentional forks & day-2 answers:** see [FAQ.md](./FAQ.md).
+- **Why not a DIY script / `git subtree` / `vendir`, plus threat model & intentional forks:** see [FAQ.md](./FAQ.md).
 
 ---
 
@@ -54,37 +82,35 @@ graft --version
 
 ---
 
-## Quick Start (6 Commands)
+## Quick Start (Network-First, Zero Local Clone Needed)
 
 ```bash
-# 1. Graft a shared folder from an upstream repo into your consumer repo
-#    (`--local` is saved privately per-machine, never committed into graft.json!)
+# 1. Graft a folder directly from any GitHub/GitLab/SSH/HTTPS repo (no local clone needed!)
 graft add ui-kit \
   --repo acme/design-system \
-  --local ../design-system \
   --from packages/ui/src \
   --to src/vendor/ui-kit \
-  --exclude "**/*.test.*"
+  --exclude "**/*.{test,spec}.*" \
+  --fork "theme.ts"
 
-# 2. Link a local upstream checkout once per machine (works across all your consumer repos!)
-graft link acme/design-system ~/code/design-system
-
-# 3. Live-mirror upstream edits in < 50ms while you code locally (zero symlinks!)
-graft watch
-
-# 4. Pull upstream updates safely (real Git 3-way merge when both sides changed)
+# 2. Pull upstream updates safely over the network (real Git 3-way merge when both sides changed)
 graft pull
 
-# 5. Fixed a bug inside your consumer app? Push a clean PR branch right back upstream!
-#    (Runs in an isolated Git worktree - never hijacks your active branch or another agent!)
+# 3. Fixed a bug inside your consumer app? Push a clean PR branch straight back to the remote!
+#    (Works with or without a local upstream clone; runs in an isolated Git worktree!)
 graft push ui-kit --branch graft/fix-composer --commit "fix(ui): smooth keyboard" --remote
 
-# 6. Autonomous bidirectional reconciliation (pull + 3-way merge + idempotent upstream PR branch)
+# 4. Autonomous bidirectional reconciliation in CI (pull + 3-way merge + verify gate + idempotent PR branch)
 graft reconcile --remote --verify "pnpm test" --json
 
-# 7. Audit drift & machine health (CI / AI-agent hooks)
+# 5. Audit drift & machine health (CI / AI-agent hooks)
 graft check --json
 graft doctor
+
+# 6. Optional local dev accelerator: if you ALSO cloned upstream on this laptop,
+#    link it once per machine (never committed to graft.json!) and live-mirror edits in <50ms:
+graft link acme/design-system ~/code/design-system
+graft watch
 ```
 
 ---
@@ -112,7 +138,7 @@ For each mount, `graft` looks up the upstream repository in this exact order:
 4. Machine-global registry: `$XDG_CONFIG_HOME/graft/links.json` or `~/.config/graft/links.json` (managed via `graft link` / `graft unlink` / `graft links`)
 5. Remote Git cache: `${GRAFT_CACHE_DIR:-~/.cache/graft}/repos/<hash>` (supports `owner/repo`, `github:`, `gitlab:`, `bitbucket:`, full HTTPS/SSH/`file://` URLs, and `GRAFT_GIT_PROTOCOL=ssh|https`)
 
-> Note: Committed `"local"` paths inside `graft.json` are blocked by default for security (prevents untrusted manifests from redirecting reads/writes to arbitrary host directories). See [FAQ.md](./FAQ.md).
+> Note: Committed `"local"` paths and direct local filesystem paths in `"repo"` inside `graft.json` are blocked by default for security (prevents untrusted manifests from redirecting reads/writes to arbitrary host directories). See [FAQ.md](./FAQ.md).
 
 ---
 
@@ -153,15 +179,17 @@ Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directori
 
 ## How `graft` Compares
 
-| Approach | Real local files (zero bundler friction) | Instant local live-reload | Safe 3-way merge | Bidirectional fixes | Multi-machine & CI portable | AI-agent provenance | Zero lock-in |
-|---|---|---|---|---|---|---|---|
-| **Monorepo** | Yes | Yes | N/A | Yes | Yes | No | No |
-| **Private npm** | No (`node_modules`) | Slow (publish loop) | No | Hard | Needs tokens | No | No |
-| **`git submodule`** | Awkward | No | Painful | Awkward | Fragile | No | No |
-| **`git subtree`** | Yes | No | Yes | Clunky | Yes | No | Yes |
-| **`yalc`** | `node_modules` only | Yes | No | No | Local only | No | No |
-| **`shadcn` CLI** | Yes | No | No | No | Yes | No | Yes |
-| **`graft`** | **Yes** | **Yes (`watch`)** | **Yes (`pull`)** | **Yes (`push`)** | **Yes (`link` + remote)** | **Yes (`@graft-source`)** | **Yes** |
+| Approach | Works over network (no local clone) | Real local files (zero bundler friction) | Safe 3-way merge | Bidirectional PR push | Intentional per-file forks | Instant local live-reload | AI-agent provenance | Zero lock-in |
+|---|---|---|---|---|---|---|---|---|
+| **Monorepo** | Yes | Yes | N/A | Yes | Hard | Yes | No | No |
+| **Private npm** | Yes (needs tokens) | No (`node_modules`) | No | Hard | No | Slow (publish loop) | No | No |
+| **DIY bash / `rsync` scripts** | Rarely (usually local) | Yes | No (overwrites) | Fragile | No | Hacky | No | Yes |
+| **`git submodule`** | Yes | Awkward | Painful | Awkward | No | No | No | No |
+| **`git subtree`** | Yes | Yes | Yes | Clunky history | No | No | No | Yes |
+| **`vendir` / `shadcn` CLI** | Yes | Yes | No (1-way) | No | No | No | No | Yes |
+| **Copybara (Google)** | Yes (heavy Java infra) | Yes | Limited | Yes (complex config) | No | No | No | Yes |
+| **`yalc`** | No (local only) | `node_modules` only | No | No | No | Yes | No | No |
+| **`graft`** | **Yes (HTTPS/SSH)** | **Yes** | **Yes (`pull`)** | **Yes (`push` / `reconcile`)** | **Yes (`--fork`)** | **Yes (optional `watch`)** | **Yes (`@graft-source`)** | **Yes** |
 
 ---
 
@@ -206,10 +234,20 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GRAFT_SYNC_TOKEN }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npx github:gwendall/graft reconcile --remote --json > reconcile.json
+      - name: Configure Git identity & upstream credentials
+        env:
+          GRAFT_SYNC_TOKEN: ${{ secrets.GRAFT_SYNC_TOKEN }}
+        run: |
+          git config --global user.name "graft-bot[bot]"
+          git config --global user.email "graft-bot[bot]@users.noreply.github.com"
+          git config --global url."https://x-access-token:${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
+      - run: npx --yes github:gwendall/graft reconcile --remote --json > reconcile.json
+        # Or once published on npm: npx graft-sync@0.4.0 reconcile --remote --json > reconcile.json
 ```
 
 ---
@@ -268,7 +306,7 @@ const watcher = watchMounts(cwd, { pollIntervalMs: 350, onEvent: console.log });
 
 ## Using `graft` with AI Coding Agents
 
-Drop [AGENTS.md](./AGENTS.md) or [SKILL.md](./SKILL.md) into your agent setup. Deterministic exit codes for scripts and hooks:
+Give your coding agent [llms.txt](./llms.txt) for initial setup, or drop [AGENTS.md](./AGENTS.md) / [SKILL.md](./SKILL.md) into your agent workflow. Deterministic exit codes for scripts and hooks:
 - `graft check`: `0` = all mounts in sync, `1` = drift detected (`behind`, `local-edits`, or `diverged`)
 - `graft pull`: `0` = clean update/merge, `2` = merge conflict markers written for resolution
 - `graft doctor`: `0` = healthy, `1` = structural error detected

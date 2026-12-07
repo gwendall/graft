@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { isFileRepoUrl, isLocalRepoPath } from "./files.mjs";
 import { normalizeRepoKey, resolveLocalLink } from "./links.mjs";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -449,12 +450,7 @@ export function getSourceCacheLockKey(cwd, mount, { mountName = "", localOverrid
   if (localHit) return null;
   const repoSpec = mount?.repo;
   if (!repoSpec || typeof repoSpec !== "string") return null;
-  if (
-    repoSpec.startsWith("/") ||
-    repoSpec.startsWith("./") ||
-    repoSpec.startsWith("../") ||
-    /^[a-zA-Z]:[\\/]/.test(repoSpec)
-  ) {
+  if (isLocalRepoPath(repoSpec)) {
     return null;
   }
   const ref = mount.ref || "main";
@@ -669,18 +665,17 @@ export function withRepoLock(cwd, fn) {
  * Never mutates the main checkout's active branch or dirty files.
  */
 export function withTempWorktree(repoDir, { ref = "HEAD", branch = null }, fn) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "graft-wt-"));
-  // git worktree add expects a non-existing target path or empty dir; remove empty dir first
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const outerDir = fs.mkdtempSync(path.join(os.tmpdir(), "graft-wt-"));
+  const wtDir = path.join(outerDir, "wt");
   const args = branch
-    ? ["worktree", "add", "--force", "-B", branch, tmpDir, ref]
-    : ["worktree", "add", "--force", "--detach", tmpDir, ref];
-  runGit(args, repoDir);
+    ? ["worktree", "add", "--force", "--no-track", "-B", branch, wtDir, ref]
+    : ["worktree", "add", "--force", "--detach", wtDir, ref];
   try {
-    return fn(tmpDir);
+    runGit(args, repoDir);
+    return fn(wtDir);
   } finally {
-    runGit(["worktree", "remove", "--force", tmpDir], repoDir, { allowFailure: true });
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    runGit(["worktree", "remove", "--force", wtDir], repoDir, { allowFailure: true });
+    fs.rmSync(outerDir, { recursive: true, force: true });
     runGit(["worktree", "prune"], repoDir, { allowFailure: true });
   }
 }
@@ -708,13 +703,20 @@ export function resolveSourceRepo(
     );
   }
 
-  // Allow direct local path inside `repo`
-  if (
-    repoSpec.startsWith("/") ||
-    repoSpec.startsWith("./") ||
-    repoSpec.startsWith("../") ||
-    /^[a-zA-Z]:[\\/]/.test(repoSpec)
-  ) {
+  // Direct local paths and `file://` URLs inside committed `mount.repo` are blocked by default
+  // (same trust boundary as `mount.local` so untrusted manifests cannot read/write arbitrary local repos).
+  if (isFileRepoUrl(repoSpec) && process.env.GRAFT_ALLOW_MANIFEST_LOCAL !== "1" && process.env.GRAFT_ALLOW_FILE_REMOTE !== "1") {
+    throw new Error(
+      `Unsafe manifest "repo" file:// URL ("${repoSpec}") in graft.json for mount "${mountName}". Committed manifests cannot point to arbitrary local Git repositories; use \`graft link ${mountName || "repo"} <path>\` or .graft.local.json (or set GRAFT_ALLOW_FILE_REMOTE=1 / GRAFT_ALLOW_MANIFEST_LOCAL=1 if you explicitly trust this manifest).`,
+    );
+  }
+
+  if (isLocalRepoPath(repoSpec)) {
+    if (process.env.GRAFT_ALLOW_MANIFEST_LOCAL !== "1") {
+      throw new Error(
+        `Unsafe manifest "repo" local path ("${repoSpec}") in graft.json for mount "${mountName}". Committed manifests cannot point to arbitrary local directories; use \`graft link ${mountName || "repo"} <path>\` or .graft.local.json (or set GRAFT_ALLOW_MANIFEST_LOCAL=1 if you explicitly trust this manifest).`,
+      );
+    }
     const candidate = path.resolve(cwd, repoSpec);
     if (!fs.existsSync(candidate)) {
       throw new Error(`Source repo path does not exist: ${candidate}`);
@@ -743,11 +745,20 @@ export function resolveSourceRepo(
   return { dir: cacheDir, isLocalCheckout: false, resolvedVia: "remote-cache" };
 }
 
+function usesCrlf(text) {
+  const crlf = text.indexOf("\r\n");
+  if (crlf === -1) return false;
+  const lf = text.indexOf("\n");
+  return crlf < lf;
+}
+
 /**
  * Runs a real 3-way merge using `git merge-file -p` between base, local (ours), and upstream (theirs).
- * Normalizes EOLs cleanly and returns `{ content, conflict }`.
+ * Normalizes EOLs cleanly for Git and restores CRLF when the local/upstream file uses CRLF.
  */
 export function threeWayMerge(baseText, oursText, theirsText, labels = {}) {
+  const preferCrlf = usesCrlf(oursText) || (!oursText.includes("\n") && usesCrlf(theirsText));
+  const restoreEol = (s) => (preferCrlf ? s.replace(/\r?\n/g, "\r\n") : s);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "graft-merge-"));
   const basePath = path.join(tmpDir, "base");
   const oursPath = path.join(tmpDir, "ours");
@@ -771,10 +782,10 @@ export function threeWayMerge(baseText, oursText, theirsText, labels = {}) {
         ],
         { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] },
       );
-      return { content: merged, conflict: false };
+      return { content: restoreEol(merged), conflict: false };
     } catch (err) {
       if (typeof err?.status === "number" && err.status >= 1 && err.status <= 127 && err.stdout !== undefined) {
-        return { content: String(err.stdout), conflict: true };
+        return { content: restoreEol(String(err.stdout)), conflict: true };
       }
       throw err;
     }

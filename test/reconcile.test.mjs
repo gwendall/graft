@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { addMount, pullMount, pushMount, reconcileMounts, checkMounts } from "../src/index.mjs";
 
+process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
+
 const BIN = path.resolve(import.meta.dirname, "../bin/graft.mjs");
 
 function git(args, cwd) {

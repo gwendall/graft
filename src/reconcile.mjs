@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { checkMounts, pullMount, pushMount } from "./engine.mjs";
+import { PROTECTED_BRANCH_NAMES } from "./files.mjs";
 import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo } from "./git.mjs";
 import { readManifest } from "./manifest.mjs";
 
 const VALID_MODES = new Set(["both", "pull", "push"]);
-const PROTECTED_BRANCH_NAMES = new Set(["main", "master"]);
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 
 function buildReconcileBranchName(branchPrefix, mountName) {
@@ -139,12 +139,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   // Phase 1: Pull / 3-way merge locally & plan upstream pushes
   for (const r of initialReports) {
     const mountConfig = manifest.mounts[r.name] ?? {};
-    const effectiveMode =
-      mountConfig.mode === "pull" && mode === "both"
-        ? "pull"
-        : mountConfig.mode === "pull" && mode === "push" && !force
-          ? "pull"
-          : mode;
+    const effectiveMode = mountConfig.mode === "pull" && mode === "both" ? "pull" : mode;
 
     const base = {
       name: r.name,
@@ -164,6 +159,15 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
     if (r.state === "in-sync") {
       mountResults.push(base);
+      continue;
+    }
+
+    if (mountConfig.mode === "pull" && mode === "push" && !force) {
+      mountResults.push({
+        ...base,
+        action: "skipped",
+        reason: 'mount is pull-only (mode: "pull" in graft.json)',
+      });
       continue;
     }
 
@@ -205,7 +209,14 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       continue;
     }
 
-    const trackedCount = Object.keys(mountConfig.files ?? {}).length;
+    const getTrackedCount = () => {
+      try {
+        const latest = readManifest(cwd);
+        return Object.keys(latest.mounts[r.name]?.files ?? {}).length;
+      } catch {
+        return Object.keys(mountConfig.files ?? {}).length;
+      }
+    };
 
     const evaluatePushEligibility = (checkReport, pullRes = null) => {
       if (effectiveMode === "pull") {
@@ -237,6 +248,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
       const missingCount = checkReport.localMissing?.length ?? 0;
       if (missingCount > 0 && !allowDeletes) {
+        const trackedCount = pullRes ? getTrackedCount() : Object.keys(mountConfig.files ?? {}).length;
         if (trackedCount > 0 && missingCount >= trackedCount) {
           hasErrors = true;
           return {
@@ -290,12 +302,36 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             conflicts: [...pullRes.conflicts],
           });
         } else {
-          mountResults.push({
-            ...base,
-            finalState: "in-sync",
-            action: "pulled",
-            pull: pullRes,
+          const [postCheck] = checkMounts(cwd, {
+            mountName: r.name,
+            fetchRemote: false,
+            localOverride,
           });
+          if (
+            postCheck.state === "behind" &&
+            ((pullRes.keptLocal?.length ?? 0) > 0 || (postCheck.upstreamDeleted?.length ?? 0) > 0)
+          ) {
+            hasConflicts = true;
+            const conflictFiles =
+              (postCheck.upstreamDeleted?.length ?? 0) > 0
+                ? [...postCheck.upstreamDeleted]
+                : [...(pullRes.keptLocal || [])];
+            mountResults.push({
+              ...base,
+              finalState: postCheck.state,
+              action: "conflict",
+              reason: "modify/delete conflict (locally forked/modified file was deleted upstream)",
+              pull: pullRes,
+              conflicts: conflictFiles,
+            });
+          } else {
+            mountResults.push({
+              ...base,
+              finalState: postCheck.state,
+              action: "pulled",
+              pull: pullRes,
+            });
+          }
         }
         continue;
       }
@@ -405,16 +441,24 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           localOverride,
         });
 
-        // Modify/delete conflict (file edited locally but deleted upstream -> still diverged!)
-        if (postCheck.state === "diverged") {
+        // Modify/delete conflict (file edited or forked locally but deleted upstream -> still diverged or behind!)
+        if (
+          postCheck.state === "diverged" ||
+          (postCheck.state === "behind" &&
+            ((pullRes.keptLocal?.length ?? 0) > 0 || (postCheck.upstreamDeleted?.length ?? 0) > 0))
+        ) {
           hasConflicts = true;
+          const conflictFiles =
+            (postCheck.upstreamDeleted?.length ?? 0) > 0
+              ? [...postCheck.upstreamDeleted]
+              : [...(pullRes.keptLocal || [])];
           mountResults.push({
             ...base,
-            finalState: "diverged",
+            finalState: postCheck.state,
             action: "conflict",
-            reason: "modify/delete conflict (file modified locally but deleted upstream)",
+            reason: "modify/delete conflict (file modified/forked locally but deleted upstream)",
             pull: pullRes,
-            conflicts: [...new Set([...(pullRes.keptLocal || []), ...(postCheck.upstreamDeleted || [])])],
+            conflicts: conflictFiles,
           });
           continue;
         }
@@ -469,7 +513,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   }
 
   // Phase 3: Execute upstream pushes ONLY if verification passed (or was omitted) and no conflicts/errors
-  if (!verification || verification.ok) {
+  if (!hasConflicts && !hasErrors && (!verification || verification.ok)) {
     for (const p of pendingPushes) {
       try {
         const [pushRes] = pushMount(cwd, p.name, {
@@ -499,12 +543,18 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         };
       }
     }
-  } else {
+  } else if (pendingPushes.length > 0) {
+    const abortReason =
+      verification && !verification.ok
+        ? "aborted upstream push because --verify failed"
+        : hasConflicts
+          ? "aborted upstream push because another mount has merge conflicts"
+          : "aborted upstream push because another mount encountered an error";
     for (const p of pendingPushes) {
       mountResults[p.idx] = {
         ...mountResults[p.idx],
         action: p.merged ? "pulled" : "skipped",
-        reason: "aborted upstream push because --verify failed",
+        reason: abortReason,
       };
     }
   }

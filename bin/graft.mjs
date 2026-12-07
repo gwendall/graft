@@ -2,6 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isLocalRepoPath } from "../src/files.mjs";
 import {
   addMount,
   checkMounts,
@@ -17,10 +18,10 @@ import {
   watchMounts,
 } from "../src/index.mjs";
 
-const VERSION = "0.4.0";
+const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 function printHelp() {
-  console.log(`graft v${VERSION} - Source-synced vendoring across Git repos
+  console.log(`graft v${VERSION} - Network-first source-synced vendoring across Git repos (zero local clone required)
 
 Usage:
   graft add <name> --repo <owner/repo> --from <path> --to <path> [--local <dir>] [--ref <branch|tag|sha>] [--mode <both|pull>] [--include <glob>] [--exclude <glob>] [--fork <glob>] [--no-header] [--from-local] [--save-local] [--force]
@@ -43,13 +44,13 @@ Global options:
 
 Examples:
   graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork "theme.ts"
-  graft link acme/design-system ~/code/design-system
-  graft watch
   graft pull
   graft push ui-kit --branch graft/fix-composer --commit "fix(ui): polish keyboard" --remote
   graft reconcile --remote --verify "pnpm test" --json
   graft check --json
-  graft doctor`);
+  graft doctor
+  graft link acme/design-system ~/code/design-system   # optional local dev accelerator
+  graft watch                                          # optional <50ms local mirror`);
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -112,6 +113,10 @@ function parseFlags(argv) {
   const flags = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === "--") {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
     if (arg === "-v") {
       flags.version = true;
       continue;
@@ -277,9 +282,11 @@ function main() {
   if (cmd === "add") {
     const { cwd } = resolveCommandRoot(flags, { preferGitRoot: true });
     const name = positional[1];
+    const rawRepo = typeof flags.repo === "string" ? flags.repo : undefined;
+    const resolvedRepoArg = rawRepo && isLocalRepoPath(rawRepo) ? path.resolve(invokeCwd, rawRepo) : rawRepo;
     const results = addMount(cwd, {
       name,
-      repo: typeof flags.repo === "string" ? flags.repo : undefined,
+      repo: resolvedRepoArg,
       local: localOverride ?? undefined,
       from: typeof flags.from === "string" ? flags.from : undefined,
       to: typeof flags.to === "string" ? flags.to : undefined,

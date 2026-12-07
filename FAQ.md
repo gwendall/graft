@@ -1,6 +1,26 @@
 # Graft FAQ & Threat Model
 
-This FAQ answers the hardest architectural, security, and day-2 questions teams ask before trusting `graft` in production.
+This FAQ answers the hardest architectural, positioning, security, and day-2 questions teams ask before trusting `graft` in production.
+
+---
+
+## 0. Positioning: Network Support & "Why Not a 50-Line Script?"
+
+### Does `graft` work across networks, teams, and CI - or only with locally hosted repos on one laptop?
+
+**It is 100% network-first.** You never need a local clone of the upstream repository:
+- `graft add`, `graft pull`, `graft push --branch ... --remote`, and `graft reconcile --remote` all talk directly to GitHub, GitLab, Bitbucket, or any Git remote over HTTPS or SSH (with automatic HTTPS <-> SSH fallback and a process-locked local cache in `~/.cache/graft`).
+- `graft link` + `graft watch` are purely **optional local accelerators** when you happen to have both repos cloned side-by-side on your laptop and want <50ms live-reload without symlinks.
+
+### Teams have built internal vendoring scripts (`rsync`, bash) or used `git subtree` / `vendir` / Copybara before. What am I missing?
+
+The core idea (vendoring a source folder) is intentionally simple. The reason almost every internal bash/rsync script gets abandoned on day 60 is the **gnarly 20% of edge cases** `graft` handles out of the box with zero runtime dependencies:
+
+1. **Real Git 3-way merge instead of 1-way overwrites:** `vendir`, `shadcn`, and copy scripts clobber local changes on the next pull. `graft` fetches the true common ancestor commit (even past shallow clone boundaries) and runs `git merge-file` with standard conflict markers and deterministic exit code `2`.
+2. **Worktree-isolated bidirectional PR pushes (without `git subtree` history mess):** Fix a bug inside your consumer app and push a clean PR branch upstream - even without a local clone, and without touching your active branch or colliding with another developer/AI agent working in the upstream repo.
+3. **Intentional per-file forks (`--fork`):** Consumer apps can permanently customize files like `theme.ts` while still receiving upstream bugfixes on other lines via 3-way merge, never pushing brand overrides upstream, and keeping `graft check` green in CI.
+4. **Cross-OS & filesystem hazards already solved:** Case-only renames (`Foo.ts` -> `foo.ts` and `Components/` -> `components/`) on macOS APFS / Windows NTFS, `File <-> Dir` swaps, CRLF vs LF canonical hashing & merge preservation, UTF-8 BOM, binary/non-UTF-8 protection, and `.gitignore` secret leak prevention on both consumer and upstream sides.
+5. **One manifest for both `<50ms` local dev (zero symlinks for Metro/Expo/Docker) AND gated CI reconciliation (`--verify`):** Internal tools usually solve either local dev OR CI sync - rarely both with a single portable lockfile, cross-process locking, and `@graft-source` provenance headers so AI coding agents know where the source of truth lives.
 
 ---
 
@@ -17,7 +37,7 @@ This FAQ answers the hardest architectural, security, and day-2 questions teams 
 ### Can a malicious PR tamper with `graft.json` to read or overwrite arbitrary files on a developer's machine or CI runner?
 
 **No.**
-- Committed `"local"` paths inside `graft.json` are **refused by default** (`Unsafe manifest "local" redirect`). Local repo links live strictly outside Git in machine-local `~/.config/graft/links.json` (or `$XDG_CONFIG_HOME/graft/links.json`) or gitignored `.graft.local.json`.
+- Committed `"local"` paths, direct local filesystem paths in `"repo"`, and `file://` URLs inside `graft.json` are **refused by default** (`Unsafe manifest "local" redirect` / `Unsafe manifest "repo" local path` / `Unsafe manifest "repo" file:// URL`). Local repo links live strictly outside Git in machine-local `~/.config/graft/links.json` (or `$XDG_CONFIG_HOME/graft/links.json`) or gitignored `.graft.local.json`.
 - `mount.repo`, `mount.ref`, `mount.commit`, and `--branch` are validated against Git option injection (leading `-`, whitespace, `..`, `@{`, unsupported URL schemes).
 - Mount names are validated at `graft add` time so they cannot smuggle invalid Git refs (`..`, `.lock`, prototype keys `__proto__` / `constructor`).
 
@@ -73,7 +93,7 @@ This FAQ answers the hardest architectural, security, and day-2 questions teams 
 
 1. `graft pull` / `graft reconcile` retrieves the true common ancestor commit (even fetching missing history past shallow cache boundaries) and runs `git merge-file`.
 2. Standard Git conflict markers (`<<<<<<< / ======= / >>>>>>>`) are written into the conflicting file.
-3. `graft` exits with **code `2`** (distinct from `0` = clean, `1` = error, `3` = `--verify` failed), stops without pushing upstream, and marks the consumer sync PR as `[CONFLICT]` in draft mode.
+3. `graft` exits with **code `2`** (distinct from `0` = clean, `1` = error, `3` = `--verify` failed) and stops without pushing upstream, so your CI workflow can open or mark a `[CONFLICT]` draft PR for human/AI resolution.
 4. Once you resolve the conflict markers and commit, the next `graft check` / `graft reconcile` resumes cleanly.
 
 ### What happens on a modify/delete conflict (consumer edited a file that upstream deleted)?

@@ -16,6 +16,8 @@ import {
   watchMounts,
 } from "../src/index.mjs";
 
+process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
+
 function git(args, cwd) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
