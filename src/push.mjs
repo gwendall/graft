@@ -19,6 +19,7 @@ import {
 import {
   assertValidBranchName,
   detectDefaultBranch,
+  expandRepoCandidates,
   fetchRemoteBranchIfExists,
   findIgnoredRepoPaths,
   formatPrUrl,
@@ -49,6 +50,17 @@ import {
   resolveMountNames,
   withReadableSourceDir,
 } from "./sync-helpers.mjs";
+
+function resolvePrUrl(remoteUrl, repoSpec, branch) {
+  const direct = formatPrUrl(remoteUrl, branch);
+  if (direct) return direct;
+  if (!repoSpec) return null;
+  try {
+    return formatPrUrl(expandRepoCandidates(repoSpec)[0], branch);
+  } catch {
+    return null;
+  }
+}
 
 function findStaleUpstreamFiles(baseRepoDir, mount, lockedFiles, modified, added, deleted) {
   const baseSrcRoot = assertSafeSubpath(baseRepoDir, mount.from, "mount.from", { allowRoot: true });
@@ -919,7 +931,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 runGit(pushArgs, wtDir);
                 remotePushed = true;
               }
-              prUrl = formatPrUrl(getRemoteUrl(wtDir, "origin"), branch);
+              prUrl = resolvePrUrl(getRemoteUrl(wtDir, "origin"), mount.repo, branch);
             }
           });
         } else {
@@ -996,7 +1008,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             const targetBranch = branch || getCurrentBranch(srcRepoDir);
             runGit(["push", "-u", "origin", `refs/heads/${targetBranch}:refs/heads/${targetBranch}`], srcRepoDir);
             remotePushed = true;
-            prUrl = formatPrUrl(getRemoteUrl(srcRepoDir, "origin"), targetBranch);
+            prUrl = resolvePrUrl(getRemoteUrl(srcRepoDir, "origin"), mount.repo, targetBranch);
           }
         }
 

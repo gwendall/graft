@@ -83,6 +83,21 @@ describe("graft CLI binary contract & exit codes", () => {
 
       const conflictPull = runCli(["pull", "lib"], consumer, { expectStatus: 2 });
       assert.ok(conflictPull.stderr.includes("CONFLICT: core.ts"));
+
+      // Color contract: NO_COLOR=1 disables ANSI even if FORCE_COLOR=1; FORCE_COLOR=1 enables ANSI
+      const noColorHelp = execFileSync(process.execPath, [BIN, "--help"], {
+        cwd: consumer,
+        encoding: "utf8",
+        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "1" },
+      });
+      assert.ok(!/\x1b\[[0-9;]*m/.test(noColorHelp), "NO_COLOR=1 must strip all ANSI escape codes");
+
+      const forceColorHelp = execFileSync(process.execPath, [BIN, "--help"], {
+        cwd: consumer,
+        encoding: "utf8",
+        env: { ...process.env, NO_COLOR: "", FORCE_COLOR: "1" },
+      });
+      assert.ok(/\x1b\[[0-9;]*m/.test(forceColorHelp), "FORCE_COLOR=1 must emit ANSI styling");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -31,10 +31,10 @@ Read https://raw.githubusercontent.com/gwendall/graft/main/llms.txt and help me 
 ```
 
 <p align="center">
-  <img src="docs/assets/demo-workflow.gif" width="840" alt="graft add from remote GitHub repo with --fork, @graft-source provenance header, concurrent edits, real Git 3-way merge pull, and worktree-isolated PR branch push">
+  <img src="docs/assets/demo-workflow.gif" width="840" alt="graft add from remote GitHub repo with --fork, graft status showing diverged and forked files, real Git 3-way merge pull, and worktree-isolated PR branch push">
 </p>
 
-**Above:** grafting a folder straight from a remote GitHub repo (zero local clone), real `@graft-source` provenance headers, a clean Git 3-way merge alongside an intentional `--fork`, and a worktree-isolated PR branch push back upstream ([recorded reproducibly](docs/demo/README.md)).
+**Above:** 14 seconds from `graft add --fork` (remote GitHub repo, zero local clone) → `status` (`diverged` + `forked`) → real Git 3-way `pull` → worktree-isolated `push --remote` PR branch ([how it was recorded](docs/demo/README.md)).
 
 ---
 

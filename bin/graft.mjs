@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isLocalRepoPath } from "../src/files.mjs";
+import { createStyler } from "../src/ui.mjs";
 import {
   addMount,
   checkMounts,
@@ -19,38 +20,39 @@ import {
 } from "../src/index.mjs";
 
 const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const ui = createStyler(process.stdout);
+const uiErr = createStyler(process.stderr);
 
 function printHelp() {
-  console.log(`graft v${VERSION} - Network-first source-synced vendoring across Git repos (zero local clone required)
+  const { c, g } = ui;
+  const cmd = (name, args) => `  ${c.bold(c.cyan(`graft ${name}`))} ${args}`;
+  console.log(`${c.bold(`graft`)} ${c.dim(`v${VERSION}`)} ${c.dim(g.dot)} Network-first source-synced vendoring across Git repos ${c.dim("(zero local clone required)")}
 
-Usage:
-  graft add <name> --repo <owner/repo> --from <path> --to <path> [--local <dir>] [--ref <branch|tag|sha>] [--mode <both|pull>] [--include <glob>] [--exclude <glob>] [--fork <glob>] [--no-header] [--from-local] [--save-local] [--force]
-  graft remove <name> [--delete-files]
-  graft pull [name] [--force] [--no-fetch] [--from-local] [--json] [--local <dir>]
-  graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--force-push] [--dry-run] [--force] [--json] [--local <dir>]
-  graft reconcile [name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--commit <msg>] [--remote] [--allow-deletes] [--verify <cmd>] [--dry-run] [--no-fetch] [--force] [--json] [--local <dir>]
-  graft watch [name] [--force] [--poll [ms]] [--update-manifest] [--local <dir>]
-  graft check [name] [--json] [--fetch] [--from-local] [--local <dir>]
-  graft status [name] [--json] [--fetch] [--from-local] [--local <dir>]
-  graft link <repo-or-mount> <local-path> [--project]
-  graft unlink <repo-or-mount> [--project]
-  graft links [--json]
-  graft doctor [--fetch] [--json]
+${c.bold("Usage")}
+${cmd("add", "<name> --repo <owner/repo> --from <path> --to <path> [--ref <ref>] [--fork <glob>] [--exclude <glob>] [--mode <both|pull>] [--local <dir>]")}
+${cmd("pull", "[name] [--force] [--no-fetch] [--from-local] [--json] [--local <dir>]")}
+${cmd("push", "[name] [--branch <name>] [--commit <msg>] [--remote] [--force-push] [--dry-run] [--force] [--json]")}
+${cmd("reconcile", "[name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--remote] [--verify <cmd>] [--allow-deletes] [--dry-run] [--json]")}
+${cmd("status", "[name] [--json] [--fetch] [--from-local] [--local <dir>]")}
+${cmd("check", "[name] [--json] [--fetch] [--from-local] [--local <dir>]")}
+${cmd("watch", "[name] [--poll [ms]] [--update-manifest] [--force] [--local <dir>]")}
+${cmd("link", "<repo-or-mount> <local-path> [--project]")}
+${cmd("unlink", "<repo-or-mount> [--project]")}
+${cmd("links", "[--json]")}
+${cmd("remove", "<name> [--delete-files]")}
+${cmd("doctor", "[--fetch] [--json]")}
 
-Global options:
-  --cwd <dir>     Run as if invoked in <dir> (default: auto-detect nearest graft.json / Git root)
-  -v, --version   Print version
-  -h, --help      Print help
+${c.bold("Global options")}
+  ${c.cyan("--cwd <dir>")}     ${c.dim("Run as if invoked in <dir> (default: auto-detect nearest graft.json / Git root)")}
+  ${c.cyan("-v, --version")}   ${c.dim("Print version")}
+  ${c.cyan("-h, --help")}      ${c.dim("Print help")}
 
-Examples:
-  graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork "theme.ts"
-  graft pull
-  graft push ui-kit --branch graft/fix-composer --commit "fix(ui): polish keyboard" --remote
-  graft reconcile --remote --verify "pnpm test" --json
-  graft check --json
-  graft doctor
-  graft link acme/design-system ~/code/design-system   # optional local dev accelerator
-  graft watch                                          # optional <50ms local mirror`);
+${c.bold("Examples")}
+  ${c.dim("$")} graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork "theme.ts"
+  ${c.dim("$")} graft pull
+  ${c.dim("$")} graft push ui-kit --branch graft/fix-composer --commit "fix(ui): polish keyboard" --remote
+  ${c.dim("$")} graft reconcile --remote --verify "pnpm test" --json
+  ${c.dim("$")} graft link acme/design-system ~/code/design-system && graft watch   ${c.dim("# optional local dev mirror")}`);
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -301,13 +303,22 @@ function main() {
       force: Boolean(flags.force),
     });
     let hadConflicts = false;
+    const { c, g, formatTree } = ui;
     for (const r of results) {
-      console.log(`graft add ${r.name}: ${r.updated.length} files synced @ ${r.commit.slice(0, 10)} (${r.resolvedVia})`);
+      const icon = r.conflicts.length > 0 ? c.red(g.fail) : c.green(g.ok);
+      const count = `${r.updated.length} file${r.updated.length === 1 ? "" : "s"}`;
+      console.log(
+        `${icon} ${c.bold(r.name)}  ${c.green(`synced ${count}`)} ${c.dim(`@ ${r.commit.slice(0, 7)} (${r.resolvedVia})`)}`,
+      );
+      const rows = r.updated.map((f) => ({ icon: c.green(g.add), label: f }));
+      if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
+      for (const line of formatTree(rows)) console.log(line);
       if (r.conflicts.length > 0) {
         hadConflicts = true;
-        console.log(`  CONFLICTS: ${r.conflicts.join(", ")}`);
+        for (const cf of r.conflicts) {
+          console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`CONFLICT: ${cf}`)}`);
+        }
       }
-      if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
     }
     if (hadConflicts) process.exit(2);
     return;
@@ -320,9 +331,9 @@ function main() {
       throw new Error("Missing mount name. Usage: `graft remove <name> [--delete-files]`");
     }
     const res = removeMount(cwd, name, { deleteFiles: Boolean(flags["delete-files"]) });
-    console.log(
-      `graft remove ${res.name}: unregistered from graft.json${res.deletedFiles ? ` (${res.deletedFiles} files deleted)` : " (files kept in repo)"}`,
-    );
+    const { c, g } = ui;
+    const detail = res.deletedFiles ? `${res.deletedFiles} files deleted` : "files kept in repo";
+    console.log(`${c.green(g.ok)} ${c.bold(res.name)}  removed from graft.json ${c.dim(`(${detail})`)}`);
     return;
   }
 
@@ -335,8 +346,9 @@ function main() {
     }
     const localPath = path.resolve(invokeCwd, rawLocal);
     const res = linkRepo(target, localPath, { cwd, projectLocal: Boolean(flags.project) });
-    console.log(`graft link [${res.scope}]: ${res.key} -> ${res.path}`);
-    if (res.warning) console.warn(`  WARN: ${res.warning}`);
+    const { c, g } = ui;
+    console.log(`${c.green(g.ok)} ${c.bold(res.key)} ${c.dim(g.arrowR)} ${c.cyan(res.path)} ${c.dim(`(${res.scope})`)}`);
+    if (res.warning) console.warn(`  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.yellow(res.warning)}`);
     return;
   }
 
@@ -347,7 +359,9 @@ function main() {
       throw new Error("Missing argument. Usage: `graft unlink <repo-or-mount> [--project]`");
     }
     const res = unlinkRepo(target, { cwd, projectLocal: Boolean(flags.project) });
-    console.log(`graft unlink [${res.scope}]: ${res.key} (${res.removed ? "removed" : "not found"})`);
+    const { c, g } = ui;
+    const statusText = res.removed ? c.green("removed") : c.dim("not found");
+    console.log(`${res.removed ? c.green(g.ok) : c.dim(g.fork)} ${c.bold(res.key)}  ${statusText} ${c.dim(`(${res.scope})`)}`);
     return;
   }
 
@@ -358,16 +372,26 @@ function main() {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log(`Machine links (${res.configPath}):`);
-    if (res.machine.length === 0) console.log("  (none)");
-    for (const l of res.machine) {
-      console.log(`  ${l.repo} -> ${l.path}${l.exists ? "" : " [MISSING]"}`);
+    const { c, g, formatTree } = ui;
+    console.log(`${c.bold("Machine links")} ${c.dim(`(${res.configPath})`)}`);
+    if (res.machine.length === 0) {
+      console.log(`  ${c.dim("(none)")}`);
+    } else {
+      const rows = res.machine.map((l) => ({
+        icon: l.exists ? c.green(g.ok) : c.red(g.fail),
+        label: c.bold(l.repo),
+        detail: `${g.arrowR} ${l.path}${l.exists ? "" : " [MISSING]"}`,
+      }));
+      for (const line of formatTree(rows)) console.log(line);
     }
     if (res.projectLocal.length > 0) {
-      console.log("Project-local links (.graft.local.json):");
-      for (const l of res.projectLocal) {
-        console.log(`  ${l.mount} -> ${l.path}${l.exists ? "" : " [MISSING]"}`);
-      }
+      console.log(`${c.bold("Project-local links")} ${c.dim("(.graft.local.json)")}`);
+      const rows = res.projectLocal.map((l) => ({
+        icon: l.exists ? c.green(g.ok) : c.red(g.fail),
+        label: c.bold(l.mount),
+        detail: `${g.arrowR} ${l.path}${l.exists ? "" : " [MISSING]"}`,
+      }));
+      for (const line of formatTree(rows)) console.log(line);
     }
     return;
   }
@@ -378,7 +402,7 @@ function main() {
       if (flags.json) {
         console.log("[]");
       } else {
-        console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+        console.log(`${ui.c.dim(ui.g.info)} No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
       }
       return;
     }
@@ -393,14 +417,28 @@ function main() {
     if (flags.json) {
       console.log(JSON.stringify(results, null, 2));
     } else {
+      const { c, g, formatTree } = ui;
       for (const r of results) {
+        const conflicted = r.conflicts.length > 0;
+        const icon = conflicted ? c.red(g.fail) : c.green(g.ok);
+        const total = r.updated.length + r.merged.length + r.removed.length;
+        const summary = conflicted
+          ? c.red(`${r.conflicts.length} conflict${r.conflicts.length === 1 ? "" : "s"}`)
+          : total === 0 && r.keptLocal.length === 0
+            ? c.green("up to date")
+            : c.green("pulled");
         console.log(
-          `graft pull ${r.name} @ ${r.commit.slice(0, 10)} (${r.resolvedVia}): updated=${r.updated.length} merged=${r.merged.length} conflicts=${r.conflicts.length} keptLocal=${r.keptLocal.length} removed=${r.removed.length}`,
+          `${icon} ${c.bold(r.name)}  ${summary} ${c.dim(`@ ${r.commit.slice(0, 7)} (${r.resolvedVia})`)}`,
         );
-        if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
-        if (r.keptLocal.length > 0) console.log(`  kept local: ${r.keptLocal.join(", ")}`);
-        for (const c of r.conflicts) {
-          console.error(`  CONFLICT: ${c}`);
+        const rows = [];
+        for (const f of r.updated) rows.push({ icon: c.cyan(g.down), label: f, detail: "updated" });
+        for (const f of r.merged) rows.push({ icon: c.green(g.merge), label: f, detail: "3-way merged" });
+        for (const f of r.removed) rows.push({ icon: c.red(g.del), label: f, detail: "removed" });
+        for (const f of r.keptLocal) rows.push({ icon: c.magenta(g.fork), label: f, detail: "kept local" });
+        if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
+        for (const line of formatTree(rows)) console.log(line);
+        for (const cf of r.conflicts) {
+          console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`CONFLICT: ${cf}`)}`);
         }
       }
     }
@@ -414,7 +452,7 @@ function main() {
       if (flags.json) {
         console.log("[]");
       } else {
-        console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+        console.log(`${ui.c.dim(ui.g.info)} No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
       }
       return;
     }
@@ -431,23 +469,28 @@ function main() {
     if (flags.json) {
       console.log(JSON.stringify(results, null, 2));
     } else {
+      const { c, g, formatTree } = ui;
       for (const r of results) {
         const total = r.pushed.length + r.added.length + r.deleted.length;
         if (total === 0) {
-          console.log(`graft push ${r.name}: nothing to push (in sync)`);
-        } else {
-          const parts = [
-            `modified=${r.pushed.length}`,
-            `added=${r.added.length}`,
-            `deleted=${r.deleted.length}`,
-          ];
-          if (r.branch) parts.push(`branch=${r.branch}`);
-          if (r.isolatedWorktree) parts.push("worktree=isolated");
-          if (r.remotePushed) parts.push("remote=pushed");
-          else if (r.remoteUpToDate) parts.push("remote=up-to-date");
-          console.log(`graft push ${r.name}${r.dryRun ? " (dry-run)" : ""}: ${parts.join(" ")}`);
-          if (r.prUrl) console.log(`  open PR: ${r.prUrl}`);
+          console.log(`${c.green(g.ok)} ${c.bold(r.name)}  ${c.green("in-sync")} ${c.dim("(nothing to push)")}`);
+          continue;
         }
+        const meta = [];
+        if (r.isolatedWorktree) meta.push("isolated worktree");
+        if (r.remotePushed) meta.push("remote pushed");
+        else if (r.remoteUpToDate) meta.push("remote up-to-date");
+        const target = r.branch ? ` ${c.dim(g.arrowR)} ${c.cyan(r.branch)}` : "";
+        const verb = r.dryRun ? c.yellow("dry-run") : c.green("pushed");
+        const icon = r.dryRun ? c.yellow(g.fork) : c.green(g.ok);
+        const suffix = meta.length ? ` ${c.dim(`(${meta.join(` ${g.dot} `)})`)}` : "";
+        console.log(`${icon} ${c.bold(r.name)}  ${verb}${target}${suffix}`);
+        const rows = [];
+        for (const f of r.pushed) rows.push({ icon: c.cyan(g.up), label: f, detail: "modified" });
+        for (const f of r.added) rows.push({ icon: c.green(g.add), label: f, detail: "added" });
+        for (const f of r.deleted) rows.push({ icon: c.red(g.del), label: f, detail: "deleted" });
+        if (r.prUrl) rows.push({ icon: c.cyan(g.link), label: c.cyan(r.prUrl) });
+        for (const line of formatTree(rows)) console.log(line);
       }
     }
     return;
@@ -476,7 +519,7 @@ function main() {
           ),
         );
       } else {
-        console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+        console.log(`${ui.c.dim(ui.g.info)} No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
       }
       return;
     }
@@ -498,26 +541,37 @@ function main() {
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
+      const { c, g, formatTree } = ui;
       for (const m of report.mounts) {
-        const detail = [];
-        detail.push(`${m.initialState} -> ${m.action}`);
+        const isErr = m.action === "error" || m.action === "conflict";
+        const isWarn = m.action === "skipped" || Boolean(m.reason && m.reason.includes("aborted"));
+        const icon = isErr ? c.red(g.fail) : isWarn ? c.yellow(g.warn) : c.green(g.ok);
+        const actionStyled = isErr ? c.red(m.action) : isWarn ? c.yellow(m.action) : c.green(m.action);
+        const meta = [];
+        if (m.push?.branch) meta.push(`branch: ${m.push.branch}`);
+        if (m.push?.remotePushed) meta.push("remote pushed");
+        else if (m.push?.remoteUpToDate) meta.push("remote up-to-date");
+        const metaStr = meta.length ? ` ${c.dim(`(${meta.join(` ${g.dot} `)})`)}` : "";
+        console.log(
+          `${icon} ${c.bold(m.name)}  ${c.dim(m.initialState)} ${c.dim(g.arrowR)} ${actionStyled}${metaStr}`,
+        );
+        const rows = [];
         if (m.pull) {
-          detail.push(`pull(updated=${m.pull.updated.length},merged=${m.pull.merged.length},conflicts=${m.pull.conflicts.length})`);
+          for (const f of m.pull.updated) rows.push({ icon: c.cyan(g.down), label: f, detail: "updated" });
+          for (const f of m.pull.merged) rows.push({ icon: c.green(g.merge), label: f, detail: "3-way merged" });
+          for (const f of m.pull.removed) rows.push({ icon: c.red(g.del), label: f, detail: "removed" });
         }
-        if (m.push) {
-          const remoteTag = m.push.remotePushed ? ",remote=pushed" : m.push.remoteUpToDate ? ",remote=up-to-date" : "";
-          detail.push(`push(branch=${m.push.branch || "local"}${remoteTag})`);
-        }
-        if (m.reason) detail.push(m.reason);
-        console.log(`graft reconcile ${m.name}: ${detail.join(" | ")}`);
-        if (m.push?.prUrl) console.log(`  PR: ${m.push.prUrl}`);
-        for (const c of m.conflicts) console.error(`  CONFLICT: ${c}`);
-        if (m.error) console.error(`  ERROR: ${m.error}`);
+        if (m.push?.prUrl) rows.push({ icon: c.cyan(g.link), label: c.cyan(m.push.prUrl) });
+        if (m.reason) rows.push({ icon: isWarn ? c.yellow(g.warn) : c.dim(g.info), label: isWarn ? c.yellow(m.reason) : c.dim(m.reason) });
+        for (const line of formatTree(rows)) console.log(line);
+        for (const cf of m.conflicts) console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`CONFLICT: ${cf}`)}`);
+        if (m.error) console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`ERROR: ${m.error}`)}`);
       }
       if (report.verification) {
-        console.log(
-          `graft reconcile verify (${report.verification.command}): ${report.verification.ok ? "PASSED" : `FAILED (exit ${report.verification.exitCode})`}`,
-        );
+        const v = report.verification;
+        const vIcon = v.ok ? c.green(g.ok) : c.red(g.fail);
+        const vState = v.ok ? c.green("PASSED") : c.red(`FAILED (exit ${v.exitCode})`);
+        console.log(`${vIcon} ${c.bold("verify")}  ${vState} ${c.dim(`(${v.command})`)}`);
       }
     }
     if (report.exitCode !== 0) process.exit(report.exitCode);
@@ -530,7 +584,7 @@ function main() {
       if (flags.json) {
         console.log("[]");
       } else {
-        console.log(`No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
+        console.log(`${ui.c.dim(ui.g.info)} No graft.json found in ${cwd}. Run \`graft add\` to register a mount.`);
       }
       return;
     }
@@ -544,20 +598,23 @@ function main() {
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
+      const { c, g, formatTree, stateBadge } = ui;
       for (const r of report) {
-        console.log(
-          `${r.name}: ${r.state} (${r.to} <- ${r.repo}:${r.from}@${(r.lockedCommit || "none").slice(0, 8)} via ${r.resolvedVia || "offline"})`,
-        );
-        if (r.sourceNote) console.log(`  note: ${r.sourceNote}`);
-        if (r.sourceError) console.log(`  source error: ${r.sourceError}`);
-        if (r.localConflicted.length) console.log(`  local conflicted: ${r.localConflicted.join(", ")}`);
-        if (r.localModified.length) console.log(`  local modified: ${r.localModified.join(", ")}`);
-        if (r.localAdded.length) console.log(`  local added: ${r.localAdded.join(", ")}`);
-        if (r.localMissing.length) console.log(`  local missing: ${r.localMissing.join(", ")}`);
-        if (r.localForked?.length) console.log(`  local forked: ${r.localForked.join(", ")}`);
-        if (r.upstreamChanged.length) console.log(`  upstream changed: ${r.upstreamChanged.join(", ")}`);
-        if (r.upstreamAdded.length) console.log(`  upstream added: ${r.upstreamAdded.join(", ")}`);
-        if (r.upstreamDeleted.length) console.log(`  upstream deleted: ${r.upstreamDeleted.join(", ")}`);
+        const badge = stateBadge(r.state);
+        const refMeta = `${r.to} ${g.arrowL} ${r.repo}:${r.from}@${(r.lockedCommit || "none").slice(0, 7)} (${r.resolvedVia || "offline"})`;
+        console.log(`${badge.icon} ${c.bold(r.name)}  ${badge.text}  ${c.dim(refMeta)}`);
+        const rows = [];
+        for (const f of r.localConflicted) rows.push({ icon: c.red(g.fail), label: c.red(f), detail: "conflicted" });
+        for (const f of r.localModified) rows.push({ icon: c.yellow(g.mod), label: f, detail: "modified locally" });
+        for (const f of r.localAdded) rows.push({ icon: c.green(g.add), label: f, detail: "added locally" });
+        for (const f of r.localMissing) rows.push({ icon: c.red(g.del), label: f, detail: "missing locally" });
+        for (const f of r.localForked ?? []) rows.push({ icon: c.magenta(g.fork), label: f, detail: "forked locally" });
+        for (const f of r.upstreamChanged) rows.push({ icon: c.cyan(g.down), label: f, detail: "changed upstream" });
+        for (const f of r.upstreamAdded) rows.push({ icon: c.cyan(g.add), label: f, detail: "added upstream" });
+        for (const f of r.upstreamDeleted) rows.push({ icon: c.red(g.del), label: f, detail: "deleted upstream" });
+        if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
+        if (r.sourceError) rows.push({ icon: c.red(g.fail), label: c.red(r.sourceError) });
+        for (const line of formatTree(rows)) console.log(line);
       }
     }
     if (cmd === "check" && report.some((r) => r.state !== "in-sync")) {
@@ -572,19 +629,29 @@ function main() {
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`graft doctor v${VERSION} (${report.environment.platform}/${report.environment.arch}, Node ${report.environment.node}, ${report.environment.git || "git MISSING"})`);
-      console.log(`Mounts: ${report.mounts.length} | Machine links: ${report.links.machine.length} | Project links: ${report.links.projectLocal.length}`);
-      for (const m of report.mounts) {
-        console.log(`  - ${m.name}: ${m.state} (via ${m.resolvedVia || "offline"}, ref=${m.ref})`);
-      }
+      const { c, g, formatTree, stateBadge } = ui;
+      const envMeta = `${report.environment.platform}/${report.environment.arch} ${g.dot} Node ${report.environment.node} ${g.dot} ${report.environment.git || "git MISSING"}`;
+      console.log(`${c.bold("graft doctor")} ${c.dim(`v${VERSION} (${envMeta})`)}`);
+      console.log(
+        c.dim(`Mounts: ${report.mounts.length}  ${g.dot}  Machine links: ${report.links.machine.length}  ${g.dot}  Project links: ${report.links.projectLocal.length}`),
+      );
+      const rows = report.mounts.map((m) => {
+        const badge = stateBadge(m.state);
+        return {
+          icon: badge.icon,
+          label: `${c.bold(m.name)}  ${badge.text}`,
+          detail: `via ${m.resolvedVia || "offline"}, ref=${m.ref}`,
+        };
+      });
+      for (const line of formatTree(rows)) console.log(line);
       for (const w of report.warnings) {
-        console.warn(`  WARN: ${w}`);
+        console.warn(`  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.yellow(w)}`);
       }
       for (const e of report.errors) {
-        console.error(`  ERROR: ${e}`);
+        console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(e)}`);
       }
       if (report.ok && report.warnings.length === 0) {
-        console.log("All checks passed.");
+        console.log(`${c.green(g.ok)} ${c.green("All checks passed.")}`);
       }
     }
     if (!report.ok) process.exit(1);
@@ -615,6 +682,7 @@ function main() {
         pollIntervalMs = parsed === 0 ? 0 : Math.max(50, parsed);
       }
     }
+    const { c, g } = ui;
     const handle = watchMounts(cwd, {
       mountName: name,
       force: Boolean(flags.force),
@@ -623,22 +691,30 @@ function main() {
       localOverride,
       onEvent(ev) {
         if (ev.type === "watching") {
-          console.log(`graft watch [${ev.mount}] (${ev.mode}, via ${ev.resolvedVia}): ${ev.srcRoot} -> ${ev.dstRoot}`);
+          console.log(
+            `${c.cyan(g.watch)} ${c.bold(ev.mount)}  watching ${c.dim(`(${ev.mode} ${g.dot} ${ev.resolvedVia})`)} ${c.dim(`${ev.srcRoot} ${g.arrowR} ${ev.dstRoot}`)}`,
+          );
         } else if (ev.type === "synced") {
-          console.log(`  synced [${ev.mount}] ${ev.file}`);
+          console.log(`  ${c.green(g.ok)} ${c.dim(`[${ev.mount}]`)} ${ev.file} ${c.dim("synced")}`);
         } else if (ev.type === "removed") {
-          console.log(`  removed [${ev.mount}] ${ev.file}`);
+          console.log(`  ${c.red(g.del)} ${c.dim(`[${ev.mount}]`)} ${ev.file} ${c.dim("removed")}`);
         } else if (ev.type === "skipped-dirty") {
-          console.warn(`  skipped [${ev.mount}] ${ev.file} (local edits detected; run graft push or --force)`);
+          console.warn(
+            `  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.dim(`[${ev.mount}]`)} ${ev.file} ${uiErr.c.yellow("skipped (local edits; run graft push or --force)")}`,
+          );
         } else if (ev.type === "source-missing") {
-          console.warn(`  paused [${ev.mount}] source directory missing (${ev.srcRoot}); keeping local files intact`);
+          console.warn(
+            `  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.dim(`[${ev.mount}]`)} paused ${uiErr.c.dim(`(source missing: ${ev.srcRoot})`)}`,
+          );
         } else if (ev.type === "source-restored") {
-          console.log(`  resumed [${ev.mount}] source directory restored (${ev.srcRoot})`);
+          console.log(`  ${c.green(g.ok)} ${c.dim(`[${ev.mount}]`)} resumed ${c.dim(`(${ev.srcRoot})`)}`);
         } else if (ev.type === "manifest-deferred") {
-          console.log(`  note [${ev.mount}] upstream has uncommitted Git edits; graft.json will update once committed`);
+          console.log(
+            `  ${c.dim(g.info)} ${c.dim(`[${ev.mount}]`)} ${c.dim("upstream has uncommitted Git edits; graft.json will update once committed")}`,
+          );
         } else if (ev.type === "error") {
           const msg = ev.error instanceof Error ? ev.error.message : String(ev.error);
-          console.error(`  error [${ev.mount}] ${ev.file}: ${msg}`);
+          console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.dim(`[${ev.mount}]`)} ${ev.file}: ${uiErr.c.red(msg)}`);
         }
       },
     });
@@ -651,7 +727,7 @@ function main() {
     return;
   }
 
-  console.error(`Unknown command: ${cmd}. Run \`graft --help\` to see available commands.`);
+  console.error(`${uiErr.c.red(uiErr.g.fail)} Unknown command: ${cmd}. Run \`graft --help\` to see available commands.`);
   process.exit(1);
 }
 
@@ -666,7 +742,7 @@ try {
   if (wantsJson) {
     console.log(JSON.stringify({ ok: false, error: message }, null, 2));
   } else {
-    console.error(`graft error: ${message}`);
+    console.error(`${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.bold(uiErr.c.red("graft error:"))} ${message}`);
   }
   process.exit(1);
 }

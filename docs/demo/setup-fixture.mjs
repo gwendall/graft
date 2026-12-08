@@ -91,11 +91,6 @@ write(
 `,
 );
 
-write(
-  path.join(UPSTREAM_WORK, "packages/ui/src/Button.test.tsx"),
-  `// Excluded from consumer sync by --exclude "**/*.test.*"\n`,
-);
-
 git(["add", "-A"], UPSTREAM_WORK);
 git(["commit", "-m", "feat(ui): initial Button & theme"], UPSTREAM_WORK);
 git(["push", "-u", "origin", "main"], UPSTREAM_WORK);
