@@ -30,6 +30,12 @@
 Read https://raw.githubusercontent.com/gwendall/graft/main/llms.txt and help me set up graft in this project.
 ```
 
+<p align="center">
+  <img src="docs/assets/demo-workflow.gif" width="840" alt="graft add from remote GitHub repo with --fork, @graft-source provenance header, concurrent edits, real Git 3-way merge pull, and worktree-isolated PR branch push">
+</p>
+
+**Above:** grafting a folder straight from a remote GitHub repo (zero local clone), real `@graft-source` provenance headers, a clean Git 3-way merge alongside an intentional `--fork`, and a worktree-isolated PR branch push back upstream ([recorded reproducibly](docs/demo/README.md)).
+
 ---
 
 ## The 30-Second Story (Plain English)
@@ -199,6 +205,12 @@ Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directori
 ## Autonomous Bidirectional Reconciliation (`graft reconcile`)
 
 Want a background GitHub Action or worker to detect drift and reconcile both directions automatically (upstream -> consumer PRs AND consumer edits -> upstream PRs)?
+
+<p align="center">
+  <img src="docs/assets/demo-reconcile.gif" width="840" alt="graft reconcile with --verify blocking a broken upstream push (exit 3), pushing a deterministic PR branch once tests pass (exit 0), and staying idempotent on subsequent cron ticks">
+</p>
+
+**Above:** `--verify` blocks broken upstream pushes (`exit 3`), pushes a deterministic PR branch once tests pass (`exit 0`), and stays idempotent on subsequent cron runs (`remote=up-to-date`).
 
 Run a single command:
 
