@@ -145,13 +145,13 @@ For each mount, `graft` looks up the upstream repository in this exact order:
 2. Environment variable: `GRAFT_LOCAL_<UPPER_SNAKE_MOUNT_NAME>` (e.g. `GRAFT_LOCAL_UI_KIT=/path/to/repo`)
 3. Project-local private override: `.graft.local.json` (automatically added to `.git/info/exclude`)
 4. Machine-global registry: `$XDG_CONFIG_HOME/graft/links.json` or `~/.config/graft/links.json` (managed via `graft link` / `graft unlink` / `graft links`)
-5. Remote Git cache: `${GRAFT_CACHE_DIR:-~/.cache/graft}/repos/<hash>` (supports `owner/repo`, `github:`, `gitlab:`, `bitbucket:`, full HTTPS/SSH/`file://` URLs, and `GRAFT_GIT_PROTOCOL=ssh|https`)
+5. Remote Git cache: `${GRAFT_CACHE_DIR:-~/.cache/graft}/repos/<hash>` (supports `owner/repo`, `github:`, `gitlab:`, `bitbucket:`, full HTTPS/SSH URLs, and `GRAFT_GIT_PROTOCOL=ssh|https`)
 
-> Note: Committed `"local"` paths and direct local filesystem paths in `"repo"` inside `graft.json` are blocked by default for security (prevents untrusted manifests from redirecting reads/writes to arbitrary host directories). See [FAQ.md](./FAQ.md).
+> Note: Committed `"local"` paths, direct local filesystem paths in `"repo"`, and `file://` URLs inside `graft.json` are blocked by default for security (prevents untrusted manifests from redirecting reads/writes to arbitrary host directories or local repos). See [FAQ.md](./FAQ.md).
 
 ---
 
-## Why Builders, Vibe-Coders, and AI Agents Love It
+## Why Product Teams & AI Coding Agents Use It
 
 - **You can read and edit everything right in your repo.** No hunting inside minified `node_modules/`. When an AI coding agent (Claude Code, Codex, Cursor, Windsurf, Antigravity) opens a grafted file, the first 2 lines immediately explain where the master lives and how to upstream fixes:
   ```ts
@@ -164,15 +164,15 @@ For each mount, `graft` looks up the upstream repository in this exact order:
 
 ---
 
-## Why Senior Engineers Respect the Architecture
+## Architecture & Engineering Invariants
 
 `graft` is intentionally small (zero runtime dependencies, pure ESM) and built around strict invariants:
 
 1. **Canonical Header-Stripped Hashing:** Every file hash in `graft.json` is computed over its canonical body (provenance header stripped, `CRLF` normalized to `LF`). Updating commit SHAs in headers never creates phantom diffs or conflicts.
-2. **Real Git 3-Way Merge + Deep Ancestor Recovery:** When both local and upstream changed a file, `graft pull` retrieves the true common ancestor (`git show <lockedCommit>:<path>`) and runs `git merge-file -p`. Even if a shallow cache (`--depth 20`) is 100+ commits behind, `graft` automatically fetches the missing ancestor commit (`git fetch --depth 1 origin <lockedCommit>` or `--unshallow`) before merging. Conflicts emit standard `<<<<<<< / ======= / >>>>>>>` markers and exit with code `2`.
-3. **Worktree-Isolated `graft push` & Unmerged-PR Safety:** Pushing to a feature/PR branch (`--branch graft/fix`) runs in an ephemeral Git worktree (leaving your main checkout undisturbed) AND keeps `graft.json` locked to your tracked `ref` (`main`) until the PR actually merges, so an intermediate `graft pull` never clobbers your pending fix.
-4. **Syntax-Aware & Prologue-Preserving Stamping:** Uses `//` (TS/JS/Swift/Rust/Go/Java/Kotlin/C/Dart/Zig/Prisma/JSONC), `-- ` (SQL/Lua), `/* */` (`.css`, preserving `@charset`), `#` (Python/Shell/Ruby/YAML/TOML/GraphQL, preserving `#!/usr/bin/env`), and `<!-- -->` (HTML/XML/SVG/Markdown/Vue/Svelte, preserving `<?xml?>` and `<!DOCTYPE>`). Never touches `.json`, empty files, or binaries; preserves UTF-8 BOM and POSIX `+x` executable bits.
-5. **Security & Concurrency Guards:** Strict path-traversal validation (`../`, absolute paths, NUL bytes), overlapping `mount.to` rejection, symlink skipping, atomic temp+rename writes (with Windows lock-safe fallback), and cross-process atomic cache locking.
+2. **Real Git 3-Way Merge + Deep Ancestor Recovery:** When both local and upstream changed a file, `graft pull` retrieves the true common ancestor (`git show <lockedCommit>:<path>`) and runs `git merge-file -p` (preserving CRLF). Even if a shallow cache (`--depth 20`) is 100+ commits behind, `graft` automatically fetches the missing ancestor commit (`git fetch --depth 1 origin <lockedCommit>` or `--unshallow`) before merging. Conflicts emit standard `<<<<<<< / ======= / >>>>>>>` markers and exit with code `2`.
+3. **Worktree-Isolated `graft push` & Unmerged-PR Safety:** Pushing to a feature/PR branch (`--branch graft/fix`) runs in an ephemeral Git worktree (`--no-track`, leaving your main checkout undisturbed) AND keeps `graft.json` locked to your tracked `ref` (`main`) until the PR actually merges, so an intermediate `graft pull` never clobbers your pending fix.
+4. **Syntax-Aware & Prologue-Preserving Stamping:** Uses `//` (TS/JS/Swift/Rust/Go/Java/Kotlin/C/Dart/Zig/Prisma/JSONC, preserving `'use client'`, `/// <reference>`, and Go `//go:build`), `-- ` (SQL/Lua), `/* */` (`.css`, preserving `@charset`), `#` (Python/Shell/Ruby/YAML/TOML/GraphQL, preserving `#!/usr/bin/env` and PEP 263), `{/* */}` (`.mdx`), and `<!-- -->` (HTML/XML/SVG/Markdown/Vue/Svelte, preserving YAML frontmatter, `<?xml?>`, and `<!DOCTYPE>`). Never touches `.json`, empty files, or binary/non-UTF-8 files; preserves UTF-8 BOM and POSIX `+x` executable bits.
+5. **Security & Concurrency Guards:** Strict path-traversal validation (`../`, absolute paths, NUL bytes, `.git` segments), committed local-path & `file://` manifest blocking, ReDoS-bounded globs, overlapping `mount.to` rejection, symlink blocking (`lstatSync`), atomic temp+rename writes (with Windows lock-safe fallback), and cross-process atomic cache locking.
 
 ### Measured Speed (1,000-File Stress Eval)
 Measured on 1,000 mixed files (TS, CSS, JSON, binary) across 50 nested directories:
