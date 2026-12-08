@@ -333,7 +333,7 @@ function main() {
     const res = removeMount(cwd, name, { deleteFiles: Boolean(flags["delete-files"]) });
     const { c, g } = ui;
     const detail = res.deletedFiles ? `${res.deletedFiles} files deleted` : "files kept in repo";
-    console.log(`${c.green(g.ok)} ${c.bold(res.name)}  removed from graft.json ${c.dim(`(${detail})`)}`);
+    console.log(`${c.green(g.ok)} ${c.bold(res.name)}  unregistered from graft.json ${c.dim(`(${detail})`)}`);
     return;
   }
 
