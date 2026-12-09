@@ -173,6 +173,56 @@ export interface CheckMountReport {
   upstreamDeleted: string[];
 }
 
+export interface CacheRepoInfo {
+  key: string;
+  path: string;
+  url: string | null;
+  bare: boolean;
+  partial: boolean;
+  bytes: number;
+  mtimeMs: number;
+}
+
+export interface CacheLockInfo {
+  name: string;
+  path: string;
+  pid: number | null;
+  alive: boolean;
+  ageMs: number;
+  stale: boolean;
+}
+
+export interface CacheInspectResult {
+  root: string;
+  reposDir: string;
+  locksDir: string;
+  totalBytes: number;
+  legacyCount: number;
+  repos: CacheRepoInfo[];
+  staleLocks: CacheLockInfo[];
+  activeLocks: CacheLockInfo[];
+}
+
+export interface CacheCleanResult {
+  root: string;
+  removedRepos: Array<{ key: string; url: string | null; bytes: number }>;
+  freedBytes: number;
+  removedLocks: string[];
+  skippedActiveLocks: number;
+}
+
+export interface GitTreeSnapshot {
+  commit: string | null;
+  exists: boolean;
+  isGitTree: true;
+  files: string[];
+  prefetch(rels: string[]): void;
+  readFile(rel: string): Buffer;
+  getMode(rel: string): number;
+  hasExactFile(rel: string): boolean;
+  findCaseInsensitiveFile(rel: string): string | null;
+}
+
 export interface DoctorReport {
   ok: boolean;
   environment: {
@@ -186,6 +236,13 @@ export interface DoctorReport {
     machine: Array<{ repo: string; path: string; exists: boolean }>;
     projectLocal: Array<{ mount: string; path: string; raw: string; exists: boolean }>;
     configPath: string;
+  };
+  cache: {
+    root: string;
+    repoCount: number;
+    totalBytes: number;
+    legacyCount: number;
+    staleLockCount: number;
   };
   mounts: Array<CheckMountReport & { localCheckoutWarning: string | null }>;
   warnings: string[];
@@ -265,6 +322,14 @@ export function stampProvenanceHeader(
   meta: { repo: string; sourceRelPath: string; commit: string },
 ): string;
 export function stripProvenanceHeader(text: string, relPath: string): string;
+export function hasExpectedProvenanceHeader(
+  text: string,
+  relPath: string,
+  meta: { repo: string; sourceRelPath: string },
+): boolean;
+export function inspectCache(opts?: { fast?: boolean }): CacheInspectResult;
+export function cleanCache(opts?: { target?: string | null; pruneLocks?: boolean }): CacheCleanResult;
+export function formatBytes(bytes: number): string;
 export function hashCanonicalBuffer(buf: Buffer, relPath: string, opts?: { stripHeader?: boolean }): string;
 export function hasConflictMarkers(buf: Buffer, relPath?: string): boolean;
 export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | "jsx" | null;
@@ -287,6 +352,13 @@ export function detectDefaultBranch(opts?: { localDir?: string | null; repoSpec?
 export function withCacheLock<T>(lockName: string, fn: () => T, opts?: { timeoutMs?: number; staleMs?: number }): T;
 export function withTempWorktree<T>(
   repoDir: string,
-  opts: { ref?: string; branch?: string | null },
+  opts: { ref?: string; branch?: string | null; sparsePath?: string | null },
   fn: (worktreeDir: string) => T,
 ): T;
+export function readGitTreeSnapshot(
+  repoDir: string,
+  ref: string,
+  mountFrom: string,
+  opts?: { include?: string[]; exclude?: string[]; preload?: "filtered" | "none" },
+): GitTreeSnapshot;
+export function isPartialClone(repoDir: string): boolean;

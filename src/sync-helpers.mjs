@@ -1,4 +1,15 @@
-import { FORBIDDEN_OBJECT_KEYS, joinSourceRelPath, pathsOverlap } from "./files.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  assertNoSymlinkSegments,
+  assertSafeSubpath,
+  exactPathExists,
+  findCaseInsensitiveMatch,
+  FORBIDDEN_OBJECT_KEYS,
+  joinSourceRelPath,
+  pathsOverlap,
+  walkFilteredFiles,
+} from "./files.mjs";
 import {
   getCurrentBranch,
   getHeadCommit,
@@ -6,8 +17,8 @@ import {
   isAncestorCommit,
   isBareGitRepo,
   isGitRepo,
+  readGitTreeSnapshot,
   resolveRefCommit,
-  withTempWorktree,
 } from "./git.mjs";
 import { isBinaryBuffer, stampProvenanceHeader, stripProvenanceHeader } from "./provenance.mjs";
 
@@ -84,7 +95,6 @@ export function inspectLocalCheckoutState(srcRepoDir, mount) {
   const headCommit = getHeadCommit(srcRepoDir);
   const currentBranch = getCurrentBranch(srcRepoDir);
   const subPath = mount.from === "." ? undefined : mount.from;
-  const dirtyInFrom = isBare ? [] : getRepoDirtyFiles(srcRepoDir, subPath);
   // Explicit branch-first precedence matching remote clone/fetch;
   // when origin/<ref> is strictly ahead of local <ref>, prefer origin/<ref> so multi-machine/remote pushes never regress!
   const localBranchCommit = resolveRefCommit(srcRepoDir, `refs/heads/${refBranch}`);
@@ -115,19 +125,96 @@ export function inspectLocalCheckoutState(srcRepoDir, mount) {
     !isBare &&
     ((!originAheadOfLocal && currentBranch === refBranch) ||
       (currentBranch === "HEAD" && Boolean(headCommit && refCommit && headCommit === refCommit)));
+  // Compute `git status` lazily so reading from `cleanRef` on a different branch never pays a full working-tree index scan!
+  let cachedDirty = null;
   return {
     isBare,
     headCommit,
     currentBranch,
-    dirtyInFrom,
+    get dirtyInFrom() {
+      if (cachedDirty === null) {
+        cachedDirty = isBare ? [] : getRepoDirtyFiles(srcRepoDir, subPath);
+      }
+      return cachedDirty;
+    },
     onExpectedRef: Boolean(onExpectedRef),
     cleanRef,
   };
 }
 
-export function withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, fromLocal = false }, fn) {
-  if (!isLocalCheckout || !isGitRepo(srcRepoDir)) {
-    return fn(srcRepoDir, null);
+function createFsSource(repoDir, mount) {
+  const srcRoot = assertSafeSubpath(repoDir, mount.from, "mount.from", { allowRoot: true });
+  assertNoSymlinkSegments(repoDir, srcRoot, "mount.from");
+  const exists = fs.existsSync(srcRoot) && fs.lstatSync(srcRoot).isDirectory();
+  const commit = (isGitRepo(repoDir) ? getHeadCommit(repoDir) : null) || "local";
+  const files = exists ? walkFilteredFiles(srcRoot, mount) : [];
+  const isSafeRegularFile = (fp) => {
+    try {
+      assertNoSymlinkSegments(repoDir, fp, "source file");
+      return fs.lstatSync(fp).isFile();
+    } catch {
+      return false;
+    }
+  };
+  return {
+    commit,
+    exists,
+    isGitTree: false,
+    srcLabel: srcRoot,
+    files,
+    prefetch() {},
+    readFile(rel) {
+      const fp = assertSafeSubpath(srcRoot, rel, "source file");
+      assertNoSymlinkSegments(repoDir, fp, "source file");
+      return fs.readFileSync(fp);
+    },
+    getMode(rel) {
+      const fp = assertSafeSubpath(srcRoot, rel, "source file");
+      assertNoSymlinkSegments(repoDir, fp, "source file");
+      return fs.statSync(fp).mode;
+    },
+    hasExactFile(rel) {
+      if (!exists) return false;
+      if (!exactPathExists(srcRoot, rel)) return false;
+      const fp = assertSafeSubpath(srcRoot, rel, "source file");
+      return isSafeRegularFile(fp);
+    },
+    findCaseInsensitiveFile(rel) {
+      if (!exists) return null;
+      const hit = findCaseInsensitiveMatch(srcRoot, rel);
+      if (!hit) return null;
+      const fp = assertSafeSubpath(srcRoot, hit, "source file");
+      return isSafeRegularFile(fp) ? hit : null;
+    },
+  };
+}
+
+/**
+ * Provides a uniform read-only source snapshot for `mount.from`:
+ * - Uses direct filesystem reads only for non-Git dirs or clean local checkouts already on the tracked ref (or `--from-local`).
+ * - Uses zero-worktree direct Git tree reads (`git ls-tree` + `git cat-file --batch`) for remote caches, bare repos,
+ *   and local checkouts on another branch or with dirty files (hundreds of times faster on large monorepos!).
+ */
+export function withReadableSource(
+  srcRepoDir,
+  mount,
+  { isLocalCheckout, fromLocal = false, preload = "filtered" },
+  fn,
+) {
+  // Always validate mount.from against traversal / `.git` / NUL bytes upfront
+  assertSafeSubpath(srcRepoDir, mount.from, "mount.from", { allowRoot: true });
+
+  if (!isGitRepo(srcRepoDir)) {
+    return fn(createFsSource(srcRepoDir, mount), null);
+  }
+
+  if (!isLocalCheckout) {
+    const snap = readGitTreeSnapshot(srcRepoDir, "HEAD", mount.from, {
+      include: mount.include,
+      exclude: mount.exclude,
+      preload,
+    });
+    return fn({ ...snap, srcLabel: `${srcRepoDir}:${mount.from}` }, null);
   }
 
   const state = inspectLocalCheckoutState(srcRepoDir, mount);
@@ -137,10 +224,10 @@ export function withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, from
         `Cannot use --from-local on bare Git repository at ${srcRepoDir}: bare repositories have no working tree.`,
       );
     }
-    return fn(srcRepoDir, null);
+    return fn(createFsSource(srcRepoDir, mount), null);
   }
   if (!state.isBare && state.onExpectedRef && state.dirtyInFrom.length === 0) {
-    return fn(srcRepoDir, null);
+    return fn(createFsSource(srcRepoDir, mount), null);
   }
 
   if (state.cleanRef) {
@@ -150,7 +237,12 @@ export function withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, from
         ? `local checkout is on "${state.currentBranch || "detached HEAD"}"`
         : `local checkout has uncommitted changes in "${mount.from}"`;
     const note = `${reason}; read cleanly from Git ref "${state.cleanRef}"${state.isBare ? "" : " (pass --from-local to pull local WIP)"}`;
-    return withTempWorktree(srcRepoDir, { ref: state.cleanRef }, (wtDir) => fn(wtDir, note));
+    const snap = readGitTreeSnapshot(srcRepoDir, state.cleanRef, mount.from, {
+      include: mount.include,
+      exclude: mount.exclude,
+      preload,
+    });
+    return fn({ ...snap, srcLabel: `${srcRepoDir}@${state.cleanRef}:${mount.from}` }, note);
   }
 
   const targetRef = mount.ref || "main";

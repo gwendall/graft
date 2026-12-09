@@ -14,7 +14,6 @@ import {
   matchesPatterns,
   normalizePosixRel,
   removeEmptyParents,
-  walkFilteredFiles,
   writeFileAtomic,
 } from "./files.mjs";
 import {
@@ -24,7 +23,6 @@ import {
   detectRepoSlug,
   ensureCommitAvailable,
   getFileAtCommit,
-  getHeadCommit,
   getSourceCacheLockKey,
   isGitRepo,
   resolveSourceRepo,
@@ -40,7 +38,12 @@ import {
   writeRepoLocalLinks,
 } from "./links.mjs";
 import { manifestPath, readManifest, writeManifest } from "./manifest.mjs";
-import { hasConflictMarkers, hashCanonicalBuffer, isBinaryBuffer } from "./provenance.mjs";
+import {
+  hasConflictMarkers,
+  hasExpectedProvenanceHeader,
+  hashCanonicalBuffer,
+  isBinaryBuffer,
+} from "./provenance.mjs";
 import {
   assertNoManifestOverlaps,
   assertNoMountOverlap,
@@ -48,7 +51,7 @@ import {
   formatForDest,
   readCanonicalText,
   resolveMountNames,
-  withReadableSourceDir,
+  withReadableSource,
 } from "./sync-helpers.mjs";
 
 /**
@@ -266,25 +269,23 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         localOverride,
       });
 
-      return withReadableSourceDir(
+      return withReadableSource(
         srcRepoDir,
         mount,
         { isLocalCheckout, fromLocal },
-        (readRepoDir, sourceNote) => {
-          const srcRoot = assertSafeSubpath(readRepoDir, mount.from, "mount.from", { allowRoot: true });
+        (source, sourceNote) => {
           const dstRoot = assertSafeSubpath(cwd, mount.to, "mount.to");
-          assertNoSymlinkSegments(readRepoDir, srcRoot, "mount.from");
           assertNoSymlinkSegments(cwd, dstRoot, "mount.to");
 
-          if (!fs.existsSync(srcRoot) || !fs.lstatSync(srcRoot).isDirectory()) {
-            throw new Error(`Source folder does not exist or is not a directory for mount "${name}": ${srcRoot}`);
+          if (!source.exists) {
+            throw new Error(`Source folder does not exist or is not a directory for mount "${name}": ${source.srcLabel}`);
           }
 
-          const upstreamCommit = getHeadCommit(readRepoDir) || "local";
+          const upstreamCommit = source.commit || "local";
           const prevCommit = mount.commit ?? null;
           const prevFiles = mount.files ?? {};
           const prevFileCommits = mount.fileCommits ?? Object.create(null);
-          const upstreamRelFiles = walkFilteredFiles(srcRoot, mount);
+          const upstreamRelFiles = source.files;
           const upstreamSet = new Set(upstreamRelFiles);
 
           const stripHeader = mount.header !== false;
@@ -341,7 +342,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 continue;
               }
               if (!dstStat.isFile()) continue;
-              const upHash = hashCanonicalBuffer(fs.readFileSync(path.join(srcRoot, rel)), rel, { stripHeader });
+              const upHash = hashCanonicalBuffer(source.readFile(rel), rel, { stripHeader });
               const localHash = hashCanonicalBuffer(fs.readFileSync(dstPath), rel, { stripHeader });
               if (localHash !== upHash) {
                 throw new Error(
@@ -400,8 +401,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 continue;
               }
               if (!force) {
-                const newSrcPath = assertSafeSubpath(srcRoot, newRel, "source file");
-                const newUpBuf = fs.readFileSync(newSrcPath);
+                const newUpBuf = source.readFile(newRel);
                 if (isBinaryBuffer(newUpBuf) || isBinaryBuffer(oldLocalBuf)) {
                   const oldLocalHash = hashCanonicalBuffer(oldLocalBuf, oldRel, { stripHeader });
                   const newUpHash = hashCanonicalBuffer(newUpBuf, newRel, { stripHeader });
@@ -564,11 +564,10 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               continue;
             }
 
-            const srcPath = assertSafeSubpath(srcRoot, rel, "source file");
             const dstPath = assertSafeSubpath(dstRoot, rel, "destination file");
             assertNoSymlinkSegments(cwd, dstPath, "destination file");
-            const srcMode = fs.statSync(srcPath).mode;
-            const upBuf = fs.readFileSync(srcPath);
+            const srcMode = source.getMode(rel);
+            const upBuf = source.readFile(rel);
             const upHash = hashCanonicalBuffer(upBuf, rel, { stripHeader });
             const lockedHash = Object.hasOwn(effectivePrevFiles, rel) ? effectivePrevFiles[rel] : null;
             const fileBaseCommit = effectivePrevFileCommits[rel] || prevCommit;
@@ -692,12 +691,27 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
                 renamedCase = true;
               }
               const wasCaseRenamed = caseRenamedFrom.has(rel) || renamedCase;
-              if (
-                (fileBaseCommit !== upstreamCommit || wasCaseRenamed) &&
-                mount.header !== false &&
-                !isBinaryBuffer(upBuf)
-              ) {
+              const needsEmptyClear = upBuf.length === 0 && localBuf.length > 0;
+              const needsHeaderStamp =
+                needsEmptyClear ||
+                (mount.header !== false &&
+                  !isBinaryBuffer(upBuf) &&
+                  (wasCaseRenamed ||
+                    !hasExpectedProvenanceHeader(localBuf.toString("utf8"), rel, {
+                      repo: mount.repo,
+                      sourceRelPath: joinSourceRelPath(mount.from, rel),
+                    })));
+              if (needsHeaderStamp) {
                 writeFileAtomic(dstPath, formatForDest(upBuf, rel, mount, upstreamCommit), { mode: srcMode });
+              } else if (process.platform !== "win32") {
+                try {
+                  const dstMode = fs.statSync(dstPath).mode;
+                  if ((srcMode & 0o111) !== (dstMode & 0o111)) {
+                    fs.chmodSync(dstPath, srcMode & 0o777);
+                  }
+                } catch {
+                  // ignore chmod failures on restricted filesystems
+                }
               }
               if (wasCaseRenamed && !updated.includes(rel)) updated.push(rel);
               nextFiles[rel] = upHash;

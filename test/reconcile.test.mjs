@@ -1,3 +1,4 @@
+import "./_isolate-env.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -243,9 +244,11 @@ describe("graft reconcile (autonomous bidirectional reconciliation)", () => {
   it("exposes CLI `graft reconcile --json`, `pull --json`, and `push --json` with deterministic exit codes", () => {
     const { root, upstream, consumer } = createFixture();
     try {
+      const cliEnv = { ...process.env, GRAFT_ALLOW_FILE_REMOTE: "1" };
       const okOut = execFileSync(process.execPath, [BIN, "reconcile", "--json"], {
         cwd: consumer,
         encoding: "utf8",
+        env: cliEnv,
       });
       const okJson = JSON.parse(okOut);
       assert.equal(okJson.ok, true);
@@ -253,12 +256,12 @@ describe("graft reconcile (autonomous bidirectional reconciliation)", () => {
       assert.equal(okJson.mounts[0].action, "noop");
 
       const pullJson = JSON.parse(
-        execFileSync(process.execPath, [BIN, "pull", "--json"], { cwd: consumer, encoding: "utf8" }),
+        execFileSync(process.execPath, [BIN, "pull", "--json"], { cwd: consumer, encoding: "utf8", env: cliEnv }),
       );
       assert.equal(pullJson[0].name, "kit");
 
       const pushJson = JSON.parse(
-        execFileSync(process.execPath, [BIN, "push", "--dry-run", "--json"], { cwd: consumer, encoding: "utf8" }),
+        execFileSync(process.execPath, [BIN, "push", "--dry-run", "--json"], { cwd: consumer, encoding: "utf8", env: cliEnv }),
       );
       assert.equal(pushJson[0].name, "kit");
 
@@ -277,6 +280,7 @@ describe("graft reconcile (autonomous bidirectional reconciliation)", () => {
         execFileSync(process.execPath, [BIN, "reconcile", "--verify", 'node -e "process.exit(1)"', "--json"], {
           cwd: consumer,
           encoding: "utf8",
+          env: cliEnv,
         });
       } catch (err) {
         errStatus = err.status;

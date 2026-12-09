@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { formatBytes, inspectCache } from "./cache.mjs";
 import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
@@ -13,7 +14,6 @@ import {
 } from "./files.mjs";
 import {
   getGitVersion,
-  getHeadCommit,
   getSourceCacheLockKey,
   isGitRepo,
   resolveSourceRepo,
@@ -26,7 +26,7 @@ import {
   assertNoManifestOverlaps,
   inspectLocalCheckoutState,
   resolveMountNames,
-  withReadableSourceDir,
+  withReadableSource,
 } from "./sync-helpers.mjs";
 
 /**
@@ -106,21 +106,19 @@ export function checkMounts(
           localOverride,
         });
         resolvedVia = resolved.resolvedVia;
-        withReadableSourceDir(
+        withReadableSource(
           resolved.dir,
           mount,
           { isLocalCheckout: resolved.isLocalCheckout, fromLocal },
-          (readRepoDir, note) => {
+          (source, note) => {
             sourceNote = note;
-            const srcRoot = assertSafeSubpath(readRepoDir, mount.from, "mount.from", { allowRoot: true });
-            assertNoSymlinkSegments(readRepoDir, srcRoot, "mount.from");
-            if (fs.existsSync(srcRoot) && fs.lstatSync(srcRoot).isDirectory()) {
+            if (source.exists) {
               sourceAvailable = true;
-              upstreamCommit = getHeadCommit(readRepoDir);
-              const upFiles = walkFilteredFiles(srcRoot, mount);
+              upstreamCommit = source.commit;
+              const upFiles = source.files;
               const upSet = new Set(upFiles);
               for (const rel of upFiles) {
-                const upHash = hashCanonicalBuffer(fs.readFileSync(path.join(srcRoot, rel)), rel, { stripHeader });
+                const upHash = hashCanonicalBuffer(source.readFile(rel), rel, { stripHeader });
                 if (!Object.hasOwn(lockedFiles, rel)) upstreamAdded.push(rel);
                 else if (upHash !== lockedFiles[rel]) upstreamChanged.push(rel);
               }
@@ -129,7 +127,7 @@ export function checkMounts(
                 if (!upSet.has(rel)) upstreamDeleted.push(rel);
               }
             } else {
-              sourceError = `Source folder does not exist or is not a directory: ${srcRoot}`;
+              sourceError = `Source folder does not exist or is not a directory: ${source.srcLabel}`;
             }
           },
         );
@@ -308,6 +306,18 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
     });
   }
 
+  const cacheInfo = inspectCache({ fast: true });
+  if (cacheInfo.staleLocks.length > 0) {
+    warnings.push(
+      `Found ${cacheInfo.staleLocks.length} stale cache lock(s) in "${cacheInfo.locksDir}". Run \`graft cache clean\` to remove them.`,
+    );
+  }
+  if (cacheInfo.legacyCount > 0) {
+    warnings.push(
+      `Remote cache at "${cacheInfo.root}" has ${cacheInfo.legacyCount} legacy full-checkout clone(s) (at least ${formatBytes(cacheInfo.totalBytes)}). Run \`graft cache clean\` to switch to lightweight bare blobless clones.`,
+    );
+  }
+
   return {
     ok: errors.length === 0,
     environment: {
@@ -318,6 +328,13 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
       hostname: os.hostname(),
     },
     links,
+    cache: {
+      root: cacheInfo.root,
+      repoCount: cacheInfo.repos.length,
+      totalBytes: cacheInfo.totalBytes,
+      legacyCount: cacheInfo.legacyCount,
+      staleLockCount: cacheInfo.staleLocks.length,
+    },
     mounts,
     warnings,
     errors,
