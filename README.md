@@ -112,9 +112,10 @@ graft push ui-kit --branch graft/fix-composer --commit "fix(ui): smooth keyboard
 # 4. Autonomous bidirectional reconciliation in CI (pull + 3-way merge + verify gate + idempotent PR branch)
 graft reconcile --remote --verify "pnpm test" --json
 
-# 5. Audit drift & machine health (CI / AI-agent hooks)
+# 5. Audit drift, cache, & machine health (CI / AI-agent hooks)
 graft check --json
 graft doctor
+graft cache              # inspect bare blobless remote cache (`graft cache clean` to prune)
 
 # 6. Optional local dev accelerator: if you ALSO cloned upstream on this laptop,
 #    link it once per machine (never committed to graft.json!) and live-mirror edits in <50ms:
@@ -261,9 +262,11 @@ jobs:
           git config --global user.name "graft-bot[bot]"
           git config --global user.email "graft-bot[bot]@users.noreply.github.com"
           git config --global url."https://x-access-token:${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
-      - run: npx --yes github:gwendall/graft reconcile --remote --json > reconcile.json
-        # Or once published on npm: npx graft-sync@0.4.0 reconcile --remote --json > reconcile.json
+      - run: npx --yes graft-sync@0.4.0 reconcile --remote --verify "pnpm test" --json > reconcile.json
+        # Or directly from GitHub: npx --yes github:gwendall/graft reconcile --remote --verify "pnpm test" --json > reconcile.json
 ```
+
+> **CI tip:** when surfacing `--verify` failures in a draft PR comment, slice the **tail** of `verification.output` (where the test failure summary lives), and fail the job if `exitCode === 3 && !changedLocal` (meaning `--verify` aborted an upstream push with no local PR changes to open).
 
 ---
 

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { isFileRepoUrl, isLocalRepoPath } from "./files.mjs";
+import { assertSafeSubpath, isFileRepoUrl, isLocalRepoPath, matchesPatterns, normalizePosixRel } from "./files.mjs";
 import { normalizeRepoKey, resolveLocalLink } from "./links.mjs";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -24,16 +24,25 @@ export function runGit(args, cwd, { allowFailure = false, env = undefined } = {}
   }
 }
 
-export function runGitBuffer(args, cwd) {
+export function runGitBuffer(args, cwd, { input = undefined, allowFailure = true, env = undefined } = {}) {
   try {
     return execFileSync("git", args, {
       cwd,
+      input,
       maxBuffer: GIT_MAX_BUFFER,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(env || {}) },
     });
-  } catch {
-    return null;
+  } catch (err) {
+    if (allowFailure) return null;
+    const stderr = err?.stderr ? String(err.stderr).trim() : String(err);
+    throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${stderr}`);
   }
+}
+
+export function isPartialClone(repoDir) {
+  if (!repoDir || !fs.existsSync(repoDir)) return false;
+  return runGit(["config", "--bool", "remote.origin.promisor"], repoDir, { allowFailure: true }) === "true";
 }
 
 export function getGitVersion() {
@@ -105,8 +114,18 @@ export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
     if (cur && cur !== "HEAD") return cur;
     const sym = runGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], localDir, { allowFailure: true });
     if (sym && sym.includes("/")) return sym.split("/").slice(1).join("/");
-    if (resolveRefCommit(localDir, "main")) return "main";
-    if (resolveRefCommit(localDir, "master")) return "master";
+    if (isBareGitRepo(localDir) && hasRemote(localDir, "origin")) {
+      const out = runGit(["ls-remote", "--symref", "origin", "HEAD"], localDir, {
+        allowFailure: true,
+        env: { GIT_TERMINAL_PROMPT: "0" },
+      });
+      if (out) {
+        const match = out.match(/ref:\s+refs\/heads\/([^\s\t]+)\s+HEAD/);
+        if (match) return match[1];
+      }
+    }
+    if (resolveRefCommit(localDir, "main") || resolveRefCommit(localDir, "refs/remotes/origin/main")) return "main";
+    if (resolveRefCommit(localDir, "master") || resolveRefCommit(localDir, "refs/remotes/origin/master")) return "master";
     return "main";
   }
 
@@ -135,7 +154,8 @@ export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
 export function fetchRemoteBranchIfExists(repoDir, branch) {
   if (!branch || !hasRemote(repoDir, "origin")) return null;
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
-  const ok = runGit(["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repoDir, {
+  const filterArgs = isPartialClone(repoDir) ? ["--filter=blob:none"] : [];
+  const ok = runGit(["fetch", ...filterArgs, "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repoDir, {
     allowFailure: true,
     env: gitEnv,
   });
@@ -306,6 +326,94 @@ function isPidAlive(pid) {
 }
 
 /**
+ * Inspects a cache lock directory without mutating it.
+ * Never marks a lock stale while its owner PID is still alive.
+ */
+export function inspectLockPath(lockPath, { staleMs = 120_000 } = {}) {
+  let stat;
+  try {
+    stat = fs.lstatSync(lockPath);
+  } catch {
+    return null;
+  }
+  const ageMs = Math.max(0, Date.now() - stat.mtimeMs);
+  const pidPath = path.join(lockPath, "pid");
+  let pid = null;
+  let alive = false;
+  try {
+    if (fs.existsSync(pidPath)) {
+      const raw = fs.readFileSync(pidPath, "utf8").trim();
+      const parsed = Number(raw.split(":")[0]);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        pid = parsed;
+        alive = isPidAlive(parsed);
+      }
+    }
+  } catch {
+    // ignore read race
+  }
+  const stale =
+    (pid !== null && !alive && ageMs > 100) ||
+    (pid === null && ageMs > 5_000) ||
+    (!alive && ageMs > staleMs);
+  return {
+    name: path.basename(lockPath),
+    path: lockPath,
+    pid,
+    alive,
+    ageMs,
+    stale,
+  };
+}
+
+/**
+ * Atomically reclaims a dead/stale lock directory using the same `.reclaim` guard
+ * and rename-before-delete protocol as `withCacheLock`, preventing TOCTOU deletion of live locks.
+ */
+export function reclaimStaleLock(lockPath, { staleMs = 120_000 } = {}) {
+  const initial = inspectLockPath(lockPath, { staleMs });
+  if (!initial || !initial.stale) return false;
+
+  const reclaimLock = `${lockPath}.reclaim`;
+  let gotReclaim = false;
+  try {
+    fs.mkdirSync(reclaimLock);
+    gotReclaim = true;
+  } catch {
+    try {
+      const rStat = fs.statSync(reclaimLock);
+      if (Date.now() - rStat.mtimeMs > 5_000) {
+        fs.rmSync(reclaimLock, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!gotReclaim) return false;
+
+  try {
+    const current = inspectLockPath(lockPath, { staleMs });
+    if (!current || !current.stale) return false;
+    const stalePath = `${lockPath}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    fs.renameSync(lockPath, stalePath);
+    try {
+      fs.rmSync(stalePath, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // leave renamed temp for later cleanup on Windows handle contention
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.rmSync(reclaimLock, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
  * Atomic cross-process directory lock so concurrent agents/terminals never corrupt
  * the shared Git cache (`~/.cache/graft/repos/<key>`).
  * Automatically reclaims dead-PID locks immediately instead of hanging until timeout.
@@ -341,60 +449,8 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
       try {
-        const stat = fs.statSync(lockPath);
-        const ageMs = Date.now() - stat.mtimeMs;
-        let deadOwner = false;
-        if (ageMs > 100 && fs.existsSync(pidPath)) {
-          const rawOwner = fs.readFileSync(pidPath, "utf8").trim();
-          const rawPid = Number(rawOwner.split(":")[0]);
-          if (Number.isInteger(rawPid) && rawPid > 0 && !isPidAlive(rawPid)) {
-            deadOwner = true;
-          }
-        }
-        if (deadOwner || ageMs > staleMs) {
-          // Serialize stale/dead-lock reclamation via an atomic reclaim guard so a slow waiter
-          // that read the old dead PID can NEVER rename/delete a freshly acquired live lock!
-          const reclaimLock = `${lockPath}.reclaim`;
-          let gotReclaim = false;
-          try {
-            fs.mkdirSync(reclaimLock);
-            gotReclaim = true;
-          } catch (reclaimErr) {
-            // Reclaim stale reclaimLock only if abandoned for >5s
-            try {
-              const rStat = fs.statSync(reclaimLock);
-              if (Date.now() - rStat.mtimeMs > 5000) {
-                fs.rmSync(reclaimLock, { recursive: true, force: true });
-              }
-            } catch {}
-          }
-          if (gotReclaim) {
-            try {
-              // Re-verify lockPath is STILL dead/stale while holding the reclaim lock!
-              const curStat = fs.statSync(lockPath);
-              const curAge = Date.now() - curStat.mtimeMs;
-              let stillDead = false;
-              if (curAge > 100 && fs.existsSync(pidPath)) {
-                const curOwner = fs.readFileSync(pidPath, "utf8").trim();
-                const curPid = Number(curOwner.split(":")[0]);
-                if (Number.isInteger(curPid) && curPid > 0 && !isPidAlive(curPid)) {
-                  stillDead = true;
-                }
-              }
-              if (stillDead || curAge > staleMs) {
-                const stalePath = `${lockPath}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-                fs.renameSync(lockPath, stalePath);
-                fs.rmSync(stalePath, { recursive: true, force: true });
-              }
-            } catch {
-              // Lock already released or vanished
-            } finally {
-              try {
-                fs.rmSync(reclaimLock, { recursive: true, force: true });
-              } catch {}
-            }
-            continue;
-          }
+        if (reclaimStaleLock(lockPath, { staleMs })) {
+          continue;
         }
       } catch {
         continue;
@@ -496,59 +552,164 @@ export function formatPrUrl(remoteUrl, branch) {
   return null;
 }
 
+function runGitWithStderr(args, cwd, env) {
+  try {
+    const stdout = execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_MAX_BUFFER,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: env ? { ...process.env, ...env } : process.env,
+    }).trim();
+    return { ok: true, stdout, stderr: "" };
+  } catch (err) {
+    return { ok: false, stdout: "", stderr: err?.stderr ? String(err.stderr).trim() : String(err) };
+  }
+}
+
+function isFilterUnsupportedError(stderr) {
+  return /unknown option.*filter|filtering not recognized|filter.*not supported|invalid filter|promisor/i.test(stderr);
+}
+
+function isTransportOrAuthError(stderr) {
+  return /authentication failed|permission denied|could not read username|repository not found|could not resolve host|connection refused|unable to access|does not appear to be a git repository/i.test(
+    stderr,
+  );
+}
+
+function fetchWithOptionalBlobFilter(cacheDir, fetchArgs, gitEnv, { useFilter = true, allowFallback = true } = {}) {
+  if (useFilter) {
+    const res = runGitWithStderr(["fetch", "--filter=blob:none", ...fetchArgs], cacheDir, gitEnv);
+    if (res.ok) return { ok: true, transportError: false, stderr: "" };
+    if (!allowFallback) {
+      return { ok: false, transportError: isTransportOrAuthError(res.stderr), stderr: res.stderr };
+    }
+    if (isTransportOrAuthError(res.stderr)) {
+      return { ok: false, transportError: true, stderr: res.stderr };
+    }
+    if (!isFilterUnsupportedError(res.stderr)) {
+      return { ok: false, transportError: false, stderr: res.stderr };
+    }
+  }
+  const plain = runGitWithStderr(["fetch", ...fetchArgs], cacheDir, gitEnv);
+  return { ok: plain.ok, transportError: !plain.ok && isTransportOrAuthError(plain.stderr), stderr: plain.stderr };
+}
+
+function updateDetachedBareHead(cacheDir, targetRef, gitEnv) {
+  const commit = runGit(["rev-parse", "--verify", `${targetRef}^{commit}`], cacheDir, {
+    allowFailure: true,
+    env: gitEnv,
+  });
+  if (!commit) {
+    throw new Error(`Resolved ref "${targetRef}" does not point to a valid Git commit.`);
+  }
+  runGit(["update-ref", "--no-deref", "HEAD", commit], cacheDir, { env: gitEnv });
+  return commit;
+}
+
+function detectRemoteDefaultBranchFromOrigin(cacheDir, gitEnv) {
+  const out = runGit(["ls-remote", "--symref", "origin", "HEAD"], cacheDir, {
+    allowFailure: true,
+    env: gitEnv,
+  });
+  if (!out) return null;
+  const match = out.match(/ref:\s+refs\/heads\/([^\s\t]+)\s+HEAD/);
+  return match ? match[1] : null;
+}
+
 function cloneRefIntoCache(candidates, ref, cacheDir) {
   assertSafeGitRef(ref);
   let lastErr = null;
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
+  fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
 
   for (const url of candidates) {
-    fs.rmSync(cacheDir, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
+    // Stage into a sibling temp directory and atomically rename into `cacheDir` only after HEAD is valid,
+    // so mid-clone crashes (SIGKILL / Ctrl-C / network drop) NEVER leave a half-initialized unborn cache!
+    const stageDir = `${cacheDir}.init-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.mkdirSync(stageDir, { recursive: true });
     try {
+      runGit(["init", "--bare"], stageDir, { env: gitEnv });
+      runGit(["remote", "add", "origin", "--", url], stageDir, { env: gitEnv });
+
       if (isCommitSha(ref) || ref.startsWith("refs/")) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-        runGit(["init"], cacheDir, { env: gitEnv });
-        runGit(["remote", "add", "origin", "--", url], cacheDir, { env: gitEnv });
         const depth = isCommitSha(ref) ? "1" : "20";
-        const fetchedRef = runGit(["fetch", "--depth", depth, "origin", "--", ref], cacheDir, {
-          allowFailure: true,
-          env: gitEnv,
-        });
-        if (fetchedRef !== null) {
-          runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+        const fetchedRef = fetchWithOptionalBlobFilter(stageDir, ["--depth", depth, "origin", "--", ref], gitEnv);
+        if (fetchedRef.ok) {
+          updateDetachedBareHead(stageDir, "FETCH_HEAD", gitEnv);
+        } else if (fetchedRef.transportError) {
+          throw new Error(`git fetch failed for "${url}": ${fetchedRef.stderr}`);
         } else {
-          // Older Git servers or bare local repos without allowReachableSHA1InWant: fetch full repo
-          runGit(["fetch", "origin"], cacheDir, { env: gitEnv });
-          const target = resolveRefCommit(cacheDir, ref) || resolveRefCommit(cacheDir, `origin/${ref.replace(/^refs\/heads\//, "")}`);
+          // Older Git servers or bare local repos without allowReachableSHA1InWant: fetch full refs
+          const fetchedAll = fetchWithOptionalBlobFilter(
+            stageDir,
+            ["origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
+            gitEnv,
+          );
+          if (!fetchedAll.ok) {
+            throw new Error(`git fetch failed for "${url}": ${fetchedAll.stderr}`);
+          }
+          const target =
+            resolveRefCommit(stageDir, ref) ||
+            resolveRefCommit(stageDir, `refs/remotes/origin/${ref.replace(/^refs\/heads\//, "")}`);
           if (!target) {
             throw new Error(`Ref "${ref}" not found in "${url}".`);
           }
-          runGit(["checkout", "--force", target], cacheDir, { env: gitEnv });
+          updateDetachedBareHead(stageDir, target, gitEnv);
         }
       } else {
-        const cloned = runGit(["clone", "--depth", "20", "--branch", ref, "--", url, cacheDir], os.tmpdir(), {
-          allowFailure: true,
-          env: gitEnv,
-        });
-        if (cloned === null) {
-          fs.rmSync(cacheDir, { recursive: true, force: true });
-          runGit(["clone", "--", url, cacheDir], os.tmpdir(), { env: gitEnv });
-          const checked = runGit(["checkout", "--force", ref], cacheDir, { allowFailure: true, env: gitEnv });
-          if (checked === null) {
-            const actualDefault = getCurrentBranch(cacheDir);
-            throw new Error(
-              `Ref "${ref}" not found in "${url}"${actualDefault && actualDefault !== "HEAD" ? ` (default branch is "${actualDefault}"). Pass --ref ${actualDefault}` : ""}.`,
-            );
+        // Prefer branch (`refs/heads/<ref>`) over tag (`refs/tags/<ref>`) for consistent ambiguous-ref resolution
+        const fetchedBranch = fetchWithOptionalBlobFilter(
+          stageDir,
+          ["--depth", "20", "origin", "--", `+refs/heads/${ref}:refs/remotes/origin/${ref}`],
+          gitEnv,
+        );
+        if (fetchedBranch.ok) {
+          updateDetachedBareHead(stageDir, `refs/remotes/origin/${ref}`, gitEnv);
+        } else if (fetchedBranch.transportError) {
+          throw new Error(`git fetch failed for "${url}": ${fetchedBranch.stderr}`);
+        } else {
+          const fetchedTag = fetchWithOptionalBlobFilter(
+            stageDir,
+            ["--depth", "20", "origin", "--", `+refs/tags/${ref}:refs/tags/${ref}`],
+            gitEnv,
+          );
+          if (fetchedTag.ok) {
+            updateDetachedBareHead(stageDir, `refs/tags/${ref}`, gitEnv);
+          } else if (fetchedTag.transportError) {
+            throw new Error(`git fetch failed for "${url}": ${fetchedTag.stderr}`);
+          } else {
+            const fetchedRaw = fetchWithOptionalBlobFilter(stageDir, ["--depth", "20", "origin", "--", ref], gitEnv);
+            if (fetchedRaw.ok) {
+              updateDetachedBareHead(stageDir, "FETCH_HEAD", gitEnv);
+            } else {
+              const actualDefault = detectRemoteDefaultBranchFromOrigin(stageDir, gitEnv);
+              if (actualDefault) {
+                throw new Error(
+                  `Ref "${ref}" not found in "${url}" (default branch is "${actualDefault}"). Pass --ref ${actualDefault}.`,
+                );
+              }
+              throw new Error(`Failed to fetch ref "${ref}" from "${url}": ${fetchedRaw.stderr || fetchedBranch.stderr}`);
+            }
           }
         }
-        // Detach HEAD in cacheDir so `withTempWorktree(..., { branch: ref })` never fails with
-        // "cannot force update the branch '<ref>' used by worktree" on a fresh cache!
-        runGit(["checkout", "--detach", "HEAD"], cacheDir, { allowFailure: true, env: gitEnv });
       }
+
+      if (fs.existsSync(cacheDir)) {
+        const oldBroken = `${cacheDir}.old-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+        try {
+          fs.renameSync(cacheDir, oldBroken);
+          try { fs.rmSync(oldBroken, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
+        } catch {
+          fs.rmSync(cacheDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        }
+      }
+      fs.renameSync(stageDir, cacheDir);
       return;
     } catch (err) {
       lastErr = err;
-      fs.rmSync(cacheDir, { recursive: true, force: true });
+      try { fs.rmSync(stageDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
     }
   }
   throw lastErr || new Error(`Failed to clone ${candidates.join(" or ")} at ref ${ref}`);
@@ -557,66 +718,87 @@ function cloneRefIntoCache(candidates, ref, cacheDir) {
 function fetchRefInCache(cacheDir, ref) {
   assertSafeGitRef(ref);
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
+  const isBare = isBareGitRepo(cacheDir);
+  const useFilter = isPartialClone(cacheDir);
+  // Once a cache is already a partial clone, NEVER silently drop `--filter=blob:none` on retry!
+  const fetchOpts = { useFilter, allowFallback: !useFilter };
+  const applyTarget = (targetRef) => {
+    if (isBare) {
+      updateDetachedBareHead(cacheDir, targetRef, gitEnv);
+    } else {
+      runGit(["checkout", "--force", targetRef], cacheDir, { env: gitEnv });
+    }
+  };
+
   if (isCommitSha(ref)) {
     const ok = resolveRefCommit(cacheDir, ref);
     if (!ok) {
-      const fetched = runGit(["fetch", "--depth", "1", "origin", "--", ref], cacheDir, {
-        allowFailure: true,
-        env: gitEnv,
-      });
-      if (fetched === null) {
-        runGit(["fetch", "origin"], cacheDir, { env: gitEnv });
+      const fetched = fetchWithOptionalBlobFilter(cacheDir, ["--depth", "1", "origin", "--", ref], gitEnv, fetchOpts);
+      if (!fetched.ok) {
+        const fetchedAll = fetchWithOptionalBlobFilter(
+          cacheDir,
+          ["origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"],
+          gitEnv,
+          fetchOpts,
+        );
+        if (!fetchedAll.ok) {
+          throw new Error(`Failed to fetch commit "${ref}" from upstream: ${fetchedAll.stderr}`);
+        }
       }
     }
-    runGit(["checkout", "--force", ref], cacheDir, { env: gitEnv });
+    applyTarget(ref);
     return;
   }
 
   if (ref.startsWith("refs/")) {
-    const fetchedExact = runGit(["fetch", "origin", "--depth", "20", "--", ref], cacheDir, {
-      allowFailure: true,
-      env: gitEnv,
-    });
-    if (fetchedExact === null) {
+    const fetchedExact = fetchWithOptionalBlobFilter(cacheDir, ["origin", "--depth", "20", "--", ref], gitEnv, fetchOpts);
+    if (!fetchedExact.ok) {
       throw new Error(`Ref "${ref}" not found in upstream repository.`);
     }
-    runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+    applyTarget("FETCH_HEAD");
     return;
   }
 
   // Prefer branch (`refs/heads/<ref>`) over tag (`refs/tags/<ref>`) for consistent ambiguous-ref resolution
-  const fetchedBranch = runGit(["fetch", "origin", "--depth", "20", "--", `refs/heads/${ref}`], cacheDir, {
-    allowFailure: true,
-    env: gitEnv,
-  });
-  if (fetchedBranch !== null) {
-    runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+  const fetchedBranch = fetchWithOptionalBlobFilter(
+    cacheDir,
+    ["origin", "--depth", "20", "--", `+refs/heads/${ref}:refs/remotes/origin/${ref}`],
+    gitEnv,
+    fetchOpts,
+  );
+  if (fetchedBranch.ok) {
+    applyTarget(`refs/remotes/origin/${ref}`);
+    return;
+  }
+  if (fetchedBranch.transportError) {
+    throw new Error(`Failed to fetch "${ref}" from upstream: ${fetchedBranch.stderr}`);
+  }
+
+  const fetchedTag = fetchWithOptionalBlobFilter(
+    cacheDir,
+    ["origin", "--depth", "20", "--", `+refs/tags/${ref}:refs/tags/${ref}`],
+    gitEnv,
+    fetchOpts,
+  );
+  if (fetchedTag.ok) {
+    applyTarget(`refs/tags/${ref}`);
     return;
   }
 
-  const fetchedTag = runGit(["fetch", "origin", "--depth", "20", "--", `refs/tags/${ref}`], cacheDir, {
-    allowFailure: true,
-    env: gitEnv,
-  });
-  if (fetchedTag !== null) {
-    runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
-    return;
-  }
-
-  const fetched = runGit(["fetch", "origin", "--depth", "20", "--", ref], cacheDir, {
-    allowFailure: true,
-    env: gitEnv,
-  });
-  if (fetched === null) {
-    runGit(["fetch", "origin"], cacheDir, { env: gitEnv });
+  const fetched = fetchWithOptionalBlobFilter(cacheDir, ["origin", "--depth", "20", "--", ref], gitEnv, fetchOpts);
+  if (!fetched.ok) {
+    const fetchedAll = fetchWithOptionalBlobFilter(cacheDir, ["origin"], gitEnv, fetchOpts);
+    if (!fetchedAll.ok) {
+      throw new Error(`Failed to fetch "${ref}" from upstream: ${fetchedAll.stderr}`);
+    }
     const target = resolveRefCommit(cacheDir, `origin/${ref}`) || resolveRefCommit(cacheDir, ref);
     if (!target) {
       throw new Error(`Ref "${ref}" not found in upstream repository.`);
     }
-    runGit(["checkout", "--force", target], cacheDir, { env: gitEnv });
+    applyTarget(target);
     return;
   }
-  runGit(["checkout", "--force", "FETCH_HEAD"], cacheDir, { env: gitEnv });
+  applyTarget("FETCH_HEAD");
 }
 
 /**
@@ -630,7 +812,8 @@ export function ensureCommitAvailable(repoDir, commit) {
   if (!hasRemote(repoDir, "origin")) return false;
 
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
-  const targeted = runGit(["fetch", "--depth", "1", "origin", "--", commit], repoDir, {
+  const filterArgs = isPartialClone(repoDir) ? ["--filter=blob:none"] : [];
+  const targeted = runGit(["fetch", ...filterArgs, "--depth", "1", "origin", "--", commit], repoDir, {
     allowFailure: true,
     env: gitEnv,
   });
@@ -638,11 +821,300 @@ export function ensureCommitAvailable(repoDir, commit) {
 
   const isShallow = runGit(["rev-parse", "--is-shallow-repository"], repoDir, { allowFailure: true }) === "true";
   if (isShallow) {
-    runGit(["fetch", "--unshallow", "origin"], repoDir, { allowFailure: true, env: gitEnv });
+    runGit(["fetch", ...filterArgs, "--unshallow", "origin"], repoDir, { allowFailure: true, env: gitEnv });
   } else {
-    runGit(["fetch", "origin"], repoDir, { allowFailure: true, env: gitEnv });
+    runGit(["fetch", ...filterArgs, "origin"], repoDir, { allowFailure: true, env: gitEnv });
   }
   return Boolean(resolveRefCommit(repoDir, commit));
+}
+
+/**
+ * Batch-prefetches any missing blobs on a `--filter=blob:none` partial clone in a single network
+ * round-trip (zero network calls when all requested blobs are already present locally).
+ */
+export function prefetchMissingBlobs(repoDir, oids) {
+  if (!oids || oids.length === 0 || !isPartialClone(repoDir)) return;
+  const unique = [...new Set(oids.filter(Boolean))];
+  if (unique.length === 0) return;
+
+  const revBuf = runGitBuffer(
+    ["rev-list", "--objects", "--no-walk", "--missing=print", "--stdin"],
+    repoDir,
+    { input: Buffer.from(`${unique.join("\n")}\n`, "utf8"), allowFailure: true },
+  );
+  if (!revBuf) return;
+
+  const missing = [];
+  for (const line of revBuf.toString("utf8").split(/\r?\n/)) {
+    if (line.startsWith("?")) {
+      const oid = line.slice(1).trim().split(/\s+/)[0];
+      if (oid) missing.push(oid);
+    }
+  }
+  if (missing.length === 0) return;
+
+  const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
+  const CHUNK = 200;
+  for (let i = 0; i < missing.length; i += CHUNK) {
+    const chunk = missing.slice(i, i + CHUNK);
+    runGit(["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...chunk], repoDir, { env: gitEnv });
+  }
+}
+
+/**
+ * Reads an arbitrary list of Git blob OIDs in byte-budgeted `git cat-file --batch` calls.
+ * Preserves exact binary bytes, avoids `ENOBUFS` on mounts with large binary assets, and
+ * handles partial clones with a single promisor prefetch.
+ */
+export function readGitBlobsBatch(repoDir, oids, sizeByOid = null) {
+  const result = new Map();
+  const unique = [...new Set((oids ?? []).filter(Boolean))];
+  if (unique.length === 0) return result;
+
+  prefetchMissingBlobs(repoDir, unique);
+
+  // Partition into chunks capped at <=200 OIDs AND <=32 MiB estimated payload so stdout never hits GIT_MAX_BUFFER
+  const MAX_CHUNK_ITEMS = 200;
+  const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
+  const chunks = [];
+  let current = [];
+  let currentBytes = 0;
+  for (const oid of unique) {
+    const est = (sizeByOid?.get(oid) ?? 0) + 128;
+    if (current.length > 0 && (current.length >= MAX_CHUNK_ITEMS || currentBytes + est > MAX_CHUNK_BYTES)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(oid);
+    currentBytes += est;
+  }
+  if (current.length > 0) chunks.push(current);
+
+  for (const chunk of chunks) {
+    const out = runGitBuffer(["cat-file", "--batch"], repoDir, {
+      input: Buffer.from(`${chunk.join("\n")}\n`, "utf8"),
+      allowFailure: false,
+    });
+    let offset = 0;
+    for (let j = 0; j < chunk.length; j++) {
+      const nl = out.indexOf(0x0a, offset);
+      if (nl === -1) {
+        throw new Error(`Unexpected EOF from git cat-file --batch while reading ${chunk[j]}.`);
+      }
+      const header = out.subarray(offset, nl).toString("utf8");
+      if (header.endsWith(" missing")) {
+        throw new Error(`Missing Git blob object "${chunk[j]}" in ${repoDir}.`);
+      }
+      const parts = header.split(" ");
+      const oid = parts[0];
+      const size = Number(parts[2]);
+      if (!Number.isFinite(size) || size < 0) {
+        throw new Error(`Malformed git cat-file --batch header: "${header}".`);
+      }
+      const start = nl + 1;
+      const end = start + size;
+      if (end > out.length) {
+        throw new Error(`Truncated git cat-file --batch stream for blob "${oid}" (expected ${size} bytes).`);
+      }
+      result.set(oid, Buffer.from(out.subarray(start, end)));
+      offset = end + 1; // skip trailing LF
+    }
+  }
+  return result;
+}
+
+function parseLsTreeEntries(buf, { withSize = false } = {}) {
+  if (!buf || buf.length === 0) return [];
+  const entries = [];
+  let start = 0;
+  while (start < buf.length) {
+    const nul = buf.indexOf(0, start);
+    const end = nul === -1 ? buf.length : nul;
+    if (end > start) {
+      const rec = buf.subarray(start, end).toString("utf8");
+      const tab = rec.indexOf("\t");
+      if (tab !== -1) {
+        const meta = rec.slice(0, tab).trim().split(/\s+/);
+        const entryPath = rec.slice(tab + 1);
+        if (meta.length >= 3) {
+          const parsedSize = withSize && meta.length >= 4 && meta[3] !== "-" ? Number(meta[3]) : 0;
+          entries.push({
+            mode: meta[0],
+            type: meta[1],
+            oid: meta[2],
+            size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
+            path: entryPath,
+          });
+        }
+      }
+    }
+    if (nul === -1) break;
+    start = nul + 1;
+  }
+  return entries;
+}
+
+/**
+ * Validates that no path segment of `subPath` inside Git commit `commit` is a symbolic link (`120000`).
+ * Returns the final entry (`{ mode, type, oid, path }`) if `subPath` exists in `commit`, or `null`.
+ */
+export function inspectGitTreePath(repoDir, commit, subPath, label = "mount.from") {
+  const clean = normalizePosixRel(subPath);
+  if (clean === ".") {
+    const treeOid = runGit(["rev-parse", "--verify", `${commit}^{tree}`], repoDir, { allowFailure: true });
+    return treeOid ? { mode: "040000", type: "tree", oid: treeOid, path: "." } : null;
+  }
+  const segs = clean.split("/").filter(Boolean);
+  let prefix = "";
+  let lastEntry = null;
+  for (const seg of segs) {
+    prefix = prefix ? `${prefix}/${seg}` : seg;
+    const raw = runGitBuffer(["ls-tree", "-z", commit, "--", prefix], repoDir, { allowFailure: true });
+    const entries = parseLsTreeEntries(raw);
+    const hit = entries.find((e) => e.path === prefix) || null;
+    if (!hit) return null;
+    if (hit.mode === "120000") {
+      throw new Error(
+        `Unsafe ${label}: "${prefix}" is a symbolic link. Symlinks inside grafted paths are not allowed.`,
+      );
+    }
+    lastEntry = hit;
+  }
+  return lastEntry;
+}
+
+/**
+ * Reads a mount's source tree directly from a Git commit object without creating any worktree on disk.
+ * Runs in milliseconds even on multi-gigabyte monorepos and supports `--filter=blob:none` partial clones.
+ */
+export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude, preload = "filtered" } = {}) {
+  assertSafeSubpath(repoDir, mountFrom, "mount.from", { allowRoot: true });
+  if (ref !== "HEAD") assertSafeGitRef(ref);
+  const commit = resolveRefCommit(repoDir, ref);
+  if (!commit) {
+    return {
+      commit: null,
+      exists: false,
+      isGitTree: true,
+      files: [],
+      readFile: () => {
+        throw new Error(`Ref "${ref}" not found in ${repoDir}.`);
+      },
+      getMode: () => 0o100644,
+      hasExactFile: () => false,
+      findCaseInsensitiveFile: () => null,
+      prefetch: () => {},
+    };
+  }
+
+  const cleanFrom = normalizePosixRel(mountFrom);
+  const pathEntry = inspectGitTreePath(repoDir, commit, cleanFrom, "mount.from");
+  if (!pathEntry || pathEntry.type !== "tree") {
+    return {
+      commit,
+      exists: false,
+      isGitTree: true,
+      files: [],
+      readFile: () => {
+        throw new Error(`Source folder "${mountFrom}" does not exist or is not a directory at ${commit}.`);
+      },
+      getMode: () => 0o100644,
+      hasExactFile: () => false,
+      findCaseInsensitiveFile: () => null,
+      prefetch: () => {},
+    };
+  }
+
+  const lsArgs =
+    cleanFrom === "." ? ["ls-tree", "-r", "-l", "-z", commit] : ["ls-tree", "-r", "-l", "-z", commit, "--", cleanFrom];
+  const rawTree = runGitBuffer(lsArgs, repoDir, { allowFailure: false });
+  const entries = parseLsTreeEntries(rawTree, { withSize: true });
+  const stripPrefix = cleanFrom === "." ? "" : `${cleanFrom}/`;
+
+  const allEntries = new Map(); // rel -> { oid, mode, size }
+  const sizeByOid = new Map();
+  const lowerIndex = new Map(); // rel.toLowerCase() -> string[]
+  const filteredFiles = [];
+
+  for (const entry of entries) {
+    // Skip submodules (`160000 commit`) and symlinks (`120000 blob`), matching `walkFilteredFiles`
+    if (entry.type !== "blob" || entry.mode === "120000") continue;
+    let rel;
+    if (!stripPrefix) {
+      rel = entry.path;
+    } else if (entry.path.startsWith(stripPrefix)) {
+      rel = entry.path.slice(stripPrefix.length);
+    } else {
+      continue;
+    }
+    if (!rel) continue;
+    const segments = rel.split("/");
+    if (segments.some((s) => s.toLowerCase() === ".git" || s === "node_modules")) continue;
+
+    const mode = entry.mode === "100755" ? 0o100755 : 0o100644;
+    allEntries.set(rel, { oid: entry.oid, mode, size: entry.size });
+    sizeByOid.set(entry.oid, entry.size);
+    const lower = rel.toLowerCase();
+    const bucket = lowerIndex.get(lower);
+    if (bucket) bucket.push(rel);
+    else lowerIndex.set(lower, [rel]);
+
+    if (matchesPatterns(rel, include, exclude)) {
+      filteredFiles.push(rel);
+    }
+  }
+
+  filteredFiles.sort((a, b) => a.localeCompare(b));
+
+  const blobCache = new Map();
+  const prefetch = (rels) => {
+    const neededOids = [];
+    for (const rel of rels) {
+      const meta = allEntries.get(rel);
+      if (meta && !blobCache.has(meta.oid)) {
+        neededOids.push(meta.oid);
+      }
+    }
+    if (neededOids.length === 0) return;
+    const loaded = readGitBlobsBatch(repoDir, neededOids, sizeByOid);
+    for (const [oid, buf] of loaded.entries()) {
+      blobCache.set(oid, buf);
+    }
+  };
+
+  if (preload === "filtered" && filteredFiles.length > 0) {
+    prefetch(filteredFiles);
+  }
+
+  return {
+    commit,
+    exists: true,
+    isGitTree: true,
+    files: filteredFiles,
+    prefetch,
+    readFile(rel) {
+      const meta = allEntries.get(rel);
+      if (!meta) {
+        throw new Error(`File "${rel}" not found in Git tree ${commit}:${cleanFrom}.`);
+      }
+      if (!blobCache.has(meta.oid)) {
+        prefetch([rel]);
+      }
+      return blobCache.get(meta.oid);
+    },
+    getMode(rel) {
+      return allEntries.get(rel)?.mode ?? 0o100644;
+    },
+    hasExactFile(rel) {
+      return allEntries.has(rel);
+    },
+    findCaseInsensitiveFile(rel) {
+      const bucket = lowerIndex.get(rel.toLowerCase());
+      if (!bucket) return null;
+      return bucket.find((candidate) => candidate !== rel) ?? null;
+    },
+  };
 }
 
 /**
@@ -662,29 +1134,82 @@ export function withRepoLock(cwd, fn) {
 
 /**
  * Runs `fn(worktreeDir)` inside an isolated ephemeral Git worktree and always cleans it up.
- * Never mutates the main checkout's active branch or dirty files.
+ * Never mutates the main checkout's active branch, `.git/config`, or dirty files.
+ * When `sparsePath` is provided (and not `.`), checks out ONLY `sparsePath` + ancestor
+ * `.gitignore`/`.gitattributes` files while keeping the full Git index populated via `read-tree`
+ * so commits preserve every untouched file in the repository at 100x speed on large monorepos.
  */
-export function withTempWorktree(repoDir, { ref = "HEAD", branch = null }, fn) {
+export function withTempWorktree(repoDir, { ref = "HEAD", branch = null, sparsePath = null }, fn) {
+  const cleanSparse = sparsePath ? normalizePosixRel(sparsePath) : null;
+  const useSparse = Boolean(cleanSparse && cleanSparse !== ".");
+  if (useSparse) {
+    const resolvedRef = resolveRefCommit(repoDir, ref);
+    if (resolvedRef) {
+      inspectGitTreePath(repoDir, resolvedRef, cleanSparse, "mount.from");
+    }
+  }
+
   const outerDir = fs.mkdtempSync(path.join(os.tmpdir(), "graft-wt-"));
   const wtDir = path.join(outerDir, "wt");
   const args = branch
-    ? ["worktree", "add", "--force", "--no-track", "-B", branch, wtDir, ref]
-    : ["worktree", "add", "--force", "--detach", wtDir, ref];
+    ? ["worktree", "add", "--force", ...(useSparse ? ["--no-checkout"] : []), "--no-track", "-B", branch, wtDir, ref]
+    : ["worktree", "add", "--force", ...(useSparse ? ["--no-checkout"] : []), "--detach", wtDir, ref];
   try {
     runGit(args, repoDir);
+    if (useSparse) {
+      // Populate full index from HEAD without modifying main repo `.git/config`, then materialize ONLY
+      // ancestor ignore/attribute files + `cleanSparse` on disk so commits preserve the entire repo tree!
+      runGit(["read-tree", "HEAD"], wtDir);
+      const candidates = [".gitignore", ".gitattributes"];
+      const segs = cleanSparse.split("/").filter(Boolean);
+      let prefix = "";
+      for (let i = 0; i < segs.length - 1; i++) {
+        prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+        candidates.push(`${prefix}/.gitignore`, `${prefix}/.gitattributes`);
+      }
+      candidates.push(cleanSparse);
+
+      const existing = [];
+      for (const p of candidates) {
+        const hit = runGitBuffer(["ls-tree", "-z", "HEAD", "--", p], wtDir, { allowFailure: true });
+        const entries = parseLsTreeEntries(hit);
+        const entry = entries.find((e) => e.path === p);
+        if (entry && entry.mode !== "120000") {
+          existing.push(p);
+        }
+      }
+      if (existing.length > 0) {
+        // `--literal-pathspecs` ensures routes like `app/[id]` or `routes/[...slug]` are never treated as Git globs!
+        runGit(["--literal-pathspecs", "checkout", "HEAD", "--", ...existing], wtDir, {
+          env: { GIT_TERMINAL_PROMPT: "0" },
+        });
+      }
+    }
     return fn(wtDir);
   } finally {
     runGit(["worktree", "remove", "--force", wtDir], repoDir, { allowFailure: true });
-    fs.rmSync(outerDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(outerDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // ignore transient Windows handle contention on temp cleanup
+    }
     runGit(["worktree", "prune"], repoDir, { allowFailure: true });
   }
+}
+
+function isCacheRepoPresent(cacheDir) {
+  const looksLikeRepo =
+    fs.existsSync(path.join(cacheDir, ".git")) ||
+    (fs.existsSync(path.join(cacheDir, "HEAD")) && fs.existsSync(path.join(cacheDir, "objects")));
+  if (!looksLikeRepo) return false;
+  return hasRemote(cacheDir, "origin") && Boolean(getHeadCommit(cacheDir));
 }
 
 /**
  * Resolves a mount's source repository directory:
  * 1. Layered local links (`--local`, `GRAFT_LOCAL_<NAME>`, `.graft.local.json`, `~/.config/graft/links.json`, or `mount.local`)
  * 2. Direct local path in `mount.repo`
- * 3. Process-locked remote Git clone/fetch cache (`~/.cache/graft/repos/<hash>`) with HTTPS/SSH fallback and branch/tag/SHA support.
+ * 3. Process-locked bare blobless remote Git cache (`~/.cache/graft/repos/<hash>`) with HTTPS/SSH fallback and branch/tag/SHA support.
  */
 export function resolveSourceRepo(
   cwd,
@@ -730,7 +1255,8 @@ export function resolveSourceRepo(
   const cacheDir = path.join(getCacheRoot(), "repos", key);
 
   withCacheLock(`repo-${key}`, () => {
-    if (!fs.existsSync(path.join(cacheDir, ".git"))) {
+    const present = isCacheRepoPresent(cacheDir);
+    if (!present) {
       if (!allowClone) {
         throw new Error(
           `Upstream "${repoSpec}" at ref "${ref}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to fetch it, or link a local checkout with \`graft link ${mountName || repoSpec} <path>\`.`,
@@ -738,7 +1264,46 @@ export function resolveSourceRepo(
       }
       cloneRefIntoCache(candidates, ref, cacheDir);
     } else if (fetchRemote) {
-      fetchRefInCache(cacheDir, ref);
+      const isLegacyWorkingTree = fs.existsSync(path.join(cacheDir, ".git"));
+      if (isLegacyWorkingTree) {
+        // Atomically upgrade legacy full-working-tree cache to lightweight bare blobless cache
+        const upgradeDir = `${cacheDir}.upgrade-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+        const backupDir = `${cacheDir}.old-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+        let fellBackToInPlaceFetch = false;
+        try {
+          cloneRefIntoCache(candidates, ref, upgradeDir);
+          try {
+            fs.renameSync(cacheDir, backupDir);
+          } catch (renameErr) {
+            if (renameErr?.code === "EPERM" || renameErr?.code === "EBUSY" || renameErr?.code === "EACCES") {
+              // On Windows when AV/Explorer holds a handle in the legacy working tree, keep operating cleanly
+              try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
+              fetchRefInCache(cacheDir, ref);
+              fellBackToInPlaceFetch = true;
+            } else {
+              throw renameErr;
+            }
+          }
+          if (!fellBackToInPlaceFetch) {
+            try {
+              fs.renameSync(upgradeDir, cacheDir);
+            } catch (swapErr) {
+              try { fs.renameSync(backupDir, cacheDir); } catch { /* ignore */ }
+              throw swapErr;
+            }
+            try {
+              fs.rmSync(backupDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+            } catch {
+              // Upgrade already succeeded; leave locked backup dir for `graft cache clean`
+            }
+          }
+        } catch (err) {
+          try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
+          throw err;
+        }
+      } else {
+        fetchRefInCache(cacheDir, ref);
+      }
     }
   });
 

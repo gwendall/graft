@@ -29,9 +29,12 @@ import {
   getRepoDirtyFiles,
   getSourceCacheLockKey,
   hasRemote,
+  inspectGitTreePath,
   isAncestorCommit,
   isBareGitRepo,
   isGitRepo,
+  isPartialClone,
+  readGitTreeSnapshot,
   resolveCommitAuthorEnv,
   resolveRefCommit,
   resolveSourceRepo,
@@ -48,7 +51,7 @@ import {
   inspectLocalCheckoutState,
   readCanonicalText,
   resolveMountNames,
-  withReadableSourceDir,
+  withReadableSource,
 } from "./sync-helpers.mjs";
 
 function resolvePrUrl(remoteUrl, repoSpec, branch) {
@@ -62,56 +65,60 @@ function resolvePrUrl(remoteUrl, repoSpec, branch) {
   }
 }
 
-function findStaleUpstreamFiles(baseRepoDir, mount, lockedFiles, modified, added, deleted) {
-  const baseSrcRoot = assertSafeSubpath(baseRepoDir, mount.from, "mount.from", { allowRoot: true });
-  if (!fs.existsSync(baseSrcRoot)) {
+function findStaleUpstreamFiles(source, mount, lockedFiles, modified, added, deleted) {
+  if (!source.exists) {
     // If mount.from was deleted upstream, every locally-modified file was deleted upstream and is stale!
     return modified.map((m) => m.rel);
   }
   const stripHeader = mount.header !== false;
   const stale = [];
-
   const deletedSet = new Set(deleted);
 
+  // Batch-prefetch only the exact files touched by this push (avoids reading untouched files on partial clones)
+  const prefetchRels = [];
   for (const item of modified) {
-    const upPath = path.join(baseSrcRoot, item.rel);
-    if (!exactPathExists(baseSrcRoot, item.rel) || !fs.lstatSync(upPath).isFile()) {
+    if (source.hasExactFile(item.rel)) prefetchRels.push(item.rel);
+  }
+  for (const item of added) {
+    if (source.hasExactFile(item.rel)) prefetchRels.push(item.rel);
+  }
+  for (const rel of deleted) {
+    if (source.hasExactFile(rel)) prefetchRels.push(rel);
+  }
+  source.prefetch(prefetchRels);
+
+  for (const item of modified) {
+    if (!source.hasExactFile(item.rel)) {
       stale.push(item.rel);
       continue;
     }
-    const upHash = hashCanonicalBuffer(fs.readFileSync(upPath), item.rel, { stripHeader });
+    const upHash = hashCanonicalBuffer(source.readFile(item.rel), item.rel, { stripHeader });
     if (upHash !== lockedFiles[item.rel] && upHash !== item.hash) {
       stale.push(item.rel);
     }
   }
 
   for (const item of added) {
-    const upPath = path.join(baseSrcRoot, item.rel);
-    if (exactPathExists(baseSrcRoot, item.rel) && fs.lstatSync(upPath).isFile()) {
-      const upHash = hashCanonicalBuffer(fs.readFileSync(upPath), item.rel, { stripHeader });
+    if (source.hasExactFile(item.rel)) {
+      const upHash = hashCanonicalBuffer(source.readFile(item.rel), item.rel, { stripHeader });
       if (upHash !== item.hash) {
         stale.push(item.rel);
       }
       continue;
     }
-    const caseHit = findCaseInsensitiveMatch(baseSrcRoot, item.rel);
+    const caseHit = source.findCaseInsensitiveFile(item.rel);
     if (caseHit && !deletedSet.has(caseHit)) {
-      const hitPath = path.join(baseSrcRoot, caseHit);
-      // Only flag file case-collision (not a directory being cleanly replaced via Dir->File swap)
-      if (fs.existsSync(hitPath) && fs.lstatSync(hitPath).isFile()) {
-        stale.push(item.rel);
-      }
+      stale.push(item.rel);
     }
   }
 
   for (const rel of deleted) {
-    const upPath = path.join(baseSrcRoot, rel);
-    if (exactPathExists(baseSrcRoot, rel) && fs.lstatSync(upPath).isFile()) {
-      const upHash = hashCanonicalBuffer(fs.readFileSync(upPath), rel, { stripHeader });
+    if (source.hasExactFile(rel)) {
+      const upHash = hashCanonicalBuffer(source.readFile(rel), rel, { stripHeader });
       if (upHash !== lockedFiles[rel]) {
         stale.push(rel);
       }
-    } else if (findCaseInsensitiveMatch(baseSrcRoot, rel)) {
+    } else if (source.findCaseInsensitiveFile(rel)) {
       // Upstream case-renamed `Foo.ts -> foo.ts`: treat as stale so consumer deletion does not silently drop it!
       stale.push(rel);
     }
@@ -359,13 +366,17 @@ function stageExactRepoPaths(repoDir, repoPaths) {
   for (let i = 0; i < unique.length; i += CHUNK) {
     const chunk = unique.slice(i, i + CHUNK);
     const tracked = new Set(
-      (runGit(["-c", "core.quotepath=false", "ls-files", "--", ...chunk], repoDir, { allowFailure: true }) ?? "")
+      (
+        runGit(["--literal-pathspecs", "-c", "core.quotepath=false", "ls-files", "--", ...chunk], repoDir, {
+          allowFailure: true,
+        }) ?? ""
+      )
         .split(/\r?\n/)
         .filter(Boolean),
     );
     const valid = chunk.filter((p) => tracked.has(p) || exactPathExists(repoDir, p));
     if (valid.length > 0) {
-      runGit(["add", "-A", "--", ...valid], repoDir);
+      runGit(["--literal-pathspecs", "add", "-A", "--", ...valid], repoDir);
     }
   }
 }
@@ -735,12 +746,19 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               ? resolveRefCommit(srcRepoDir, worktreeBaseRef || trackedCleanRef) || getHeadCommit(srcRepoDir)
               : getHeadCommit(srcRepoDir))) ||
           "local";
+        if (force && upstreamIsGit && useWorktree) {
+          // Preserve strict two-phase atomicity on `--force` bare/worktree pushes by checking tree symlinks in Phase 1
+          const checkCommit = resolveRefCommit(srcRepoDir, worktreeBaseRef || trackedCleanRef || "HEAD");
+          if (checkCommit) {
+            inspectGitTreePath(srcRepoDir, checkCommit, mount.from, "mount.from");
+          }
+        }
         if (!force) {
-          withReadableSourceDir(srcRepoDir, mount, { isLocalCheckout, fromLocal: false }, (cleanBaseDir) => {
+          withReadableSource(srcRepoDir, mount, { isLocalCheckout, fromLocal: false, preload: "none" }, (cleanSource) => {
             if (useWorktree) {
-              upstreamHeadBeforePush = getHeadCommit(cleanBaseDir) || upstreamHeadBeforePush;
+              upstreamHeadBeforePush = cleanSource.commit || upstreamHeadBeforePush;
             }
-            const stale = findStaleUpstreamFiles(cleanBaseDir, mount, lockedFiles, modified, added, deleted);
+            const stale = findStaleUpstreamFiles(cleanSource, mount, lockedFiles, modified, added, deleted);
             if (stale.length > 0) {
               throw new Error(
                 `Refusing to push mount "${name}": upstream has newer changes in ${stale.join(", ")} since your last pull. Run \`graft pull ${name}\` to sync/merge first, or pass --force to push your local state upstream (required after modify/delete conflicts).`,
@@ -758,18 +776,23 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               Boolean(prTip && lastOurs) &&
               (prTip === lastOurs ||
                 (isAncestorCommit(srcRepoDir, lastOurs, prTip) &&
-                  (runGit(["diff", "--name-only", lastOurs, prTip, "--", mount.from], srcRepoDir, {
-                    allowFailure: true,
-                  }) ?? "").trim() === ""));
+                  (
+                    runGit(["--literal-pathspecs", "diff", "--name-only", lastOurs, prTip, "--", mount.from], srcRepoDir, {
+                      allowFailure: true,
+                    }) ?? ""
+                  ).trim() === ""));
             if (prTip && !untouchedSinceOurs) {
-              withTempWorktree(srcRepoDir, { ref: existingPrBranchRef }, (prWtDir) => {
-                const prStale = findStaleUpstreamFiles(prWtDir, mount, lockedFiles, modified, added, deleted);
-                if (prStale.length > 0) {
-                  throw new Error(
-                    `Refusing to push mount "${name}": branch "${branch}" has external commits modifying ${prStale.join(", ")}. Pull/merge those changes or pass --force to overwrite.`,
-                  );
-                }
+              const prSource = readGitTreeSnapshot(srcRepoDir, existingPrBranchRef, mount.from, {
+                include: mount.include,
+                exclude: mount.exclude,
+                preload: "none",
               });
+              const prStale = findStaleUpstreamFiles(prSource, mount, lockedFiles, modified, added, deleted);
+              if (prStale.length > 0) {
+                throw new Error(
+                  `Refusing to push mount "${name}": branch "${branch}" has external commits modifying ${prStale.join(", ")}. Pull/merge those changes or pass --force to overwrite.`,
+                );
+              }
             }
           }
         }
@@ -792,6 +815,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           branchAlreadyCheckedOutHere,
           currentUpstreamBranch,
           trackedCleanRef,
+          upstreamDefaultBranch,
           useWorktree,
           worktreeBaseRef,
           upstreamHeadBeforePush,
@@ -853,6 +877,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           branchAlreadyCheckedOutHere,
           currentUpstreamBranch,
           trackedCleanRef,
+          upstreamDefaultBranch,
           useWorktree,
           worktreeBaseRef,
           upstreamHeadBeforePush,
@@ -866,7 +891,6 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         let prUrl = null;
         const ref = mount.ref || "main";
         const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
-        const upstreamDefaultBranch = upstreamIsGit ? detectDefaultBranch({ localDir: srcRepoDir }) : null;
         const isProtectedBranch =
           !branch ||
           branch === refBranch ||
@@ -877,7 +901,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
         if (useWorktree) {
           const baseRef = (branchKey && advancedBranchBase.get(branchKey)) || worktreeBaseRef || "HEAD";
-          withTempWorktree(srcRepoDir, { ref: baseRef, branch }, (wtDir) => {
+          withTempWorktree(srcRepoDir, { ref: baseRef, branch, sparsePath: mount.from }, (wtDir) => {
             const wtSrcRoot = assertSafeSubpath(wtDir, mount.from, "mount.from", { allowRoot: true });
             const { touchedRepoPaths } = applyPushDelta(wtDir, wtSrcRoot, dstRoot, mount, modified, added, deleted, {
               upstreamIsGit: true,
@@ -900,7 +924,27 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               .filter(Boolean);
             if (stagedList.length > 0) {
               const authorEnv = resolveCommitAuthorEnv(wtDir, cwd);
-              runGit(["commit", "-m", effectiveCommitMsg], wtDir, { env: authorEnv });
+              if (isPartialClone(wtDir)) {
+                // On `--filter=blob:none` partial clones, regular `git commit` triggers promisor fetches
+                // for every untouched blob in the repo; `write-tree --missing-ok` + `commit-tree` commits
+                // ONLY the touched blobs without ever downloading unrelated repository assets!
+                const treeOid = runGit(["write-tree", "--missing-ok"], wtDir);
+                const parentSha = getHeadCommit(wtDir);
+                const gpgSign = runGit(["config", "--bool", "commit.gpgsign"], wtDir, { allowFailure: true }) === "true";
+                const commitArgs = [
+                  "commit-tree",
+                  treeOid,
+                  ...(parentSha ? ["-p", parentSha] : []),
+                  ...(gpgSign ? ["-S"] : []),
+                  "-m",
+                  effectiveCommitMsg,
+                ];
+                const newSha = runGit(commitArgs, wtDir, { env: authorEnv });
+                const reflogSubject = String(effectiveCommitMsg).split(/\r?\n/)[0].slice(0, 72);
+                runGit(["update-ref", "-m", `commit: ${reflogSubject}`, "HEAD", newSha], wtDir);
+              } else {
+                runGit(["commit", "-m", effectiveCommitMsg], wtDir, { env: authorEnv });
+              }
               didCommit = true;
             }
             nextCommit = getHeadCommit(wtDir) || nextCommit;
@@ -913,7 +957,11 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               }
               let skipIdenticalRemote = false;
               if (allowForcePushBranch) {
-                const fetchedRemote = runGit(["fetch", "origin", `refs/heads/${branch}`], wtDir, { allowFailure: true });
+                const filterArgs = isPartialClone(wtDir) ? ["--filter=blob:none"] : [];
+                const fetchedRemote = runGit(["fetch", ...filterArgs, "origin", `refs/heads/${branch}`], wtDir, {
+                  allowFailure: true,
+                  env: { GIT_TERMINAL_PROMPT: "0" },
+                });
                 if (fetchedRemote !== null) {
                   const localTree = runGit(["rev-parse", "HEAD^{tree}"], wtDir, { allowFailure: true });
                   const remoteTree = runGit(["rev-parse", "FETCH_HEAD^{tree}"], wtDir, { allowFailure: true });

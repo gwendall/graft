@@ -13,10 +13,12 @@ export { readManifest, writeManifest, findProjectRoot, MANIFEST_FILENAME } from 
 export {
   stampProvenanceHeader,
   stripProvenanceHeader,
+  hasExpectedProvenanceHeader,
   hashCanonicalBuffer,
   hasConflictMarkers,
   commentStyleForFile,
 } from "./provenance.mjs";
+export { inspectCache, cleanCache, formatBytes } from "./cache.mjs";
 export { walkFilteredFiles, matchesPatterns, globToRegExp } from "./files.mjs";
 export {
   threeWayMerge,
@@ -25,4 +27,6 @@ export {
   detectDefaultBranch,
   withCacheLock,
   withTempWorktree,
+  readGitTreeSnapshot,
+  isPartialClone,
 } from "./git.mjs";

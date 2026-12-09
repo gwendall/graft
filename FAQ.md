@@ -110,7 +110,14 @@ And because `graft reconcile` compares the remote branch's Git tree hash before 
 
 ---
 
-## 4. Operations, CI Tokens & Rollback
+## 4. Performance, Operations, CI Tokens & Rollback
+
+### How does `graft` stay fast and lightweight on multi-gigabyte upstream monorepos?
+
+Three design choices keep `graft` fast even when mounting a 10-file subfolder from a 3 GB monorepo:
+1. **Bare blobless remote cache (`--bare --filter=blob:none`)**: remote clones fetch only Git trees and the exact blobs inside your `mount.from` (never downloading gigabytes of unrelated assets or checking out unused folders on disk). Inspect or prune the cache anytime with `graft cache` / `graft cache clean`.
+2. **Zero-worktree direct Git reads + sparse worktree pushes**: `status`, `check`, `doctor`, and `pull` read directly from Git's object database (`git ls-tree` + `git cat-file --batch`) without creating temporary worktrees on disk. Isolated `push --branch` commits check out only `mount.from` (plus ancestor `.gitignore` / `.gitattributes`) while preserving the full repository tree and never mutating your upstream `.git/config`.
+3. **Zero header churn**: when `mount.commit` advances on `graft pull`, untouched files that already carry a valid `@graft-source` header are never rewritten on disk — keeping PR diffs minimal, `git blame` clean, and dev bundlers idle.
 
 ### What GitHub token permissions does autonomous CI reconciliation need?
 

@@ -7,8 +7,11 @@ import { createStyler } from "../src/ui.mjs";
 import {
   addMount,
   checkMounts,
+  cleanCache,
   doctorMounts,
   findProjectRoot,
+  formatBytes,
+  inspectCache,
   linkRepo,
   listLinks,
   pullMount,
@@ -40,6 +43,7 @@ ${cmd("link", "<repo-or-mount> <local-path> [--project]")}
 ${cmd("unlink", "<repo-or-mount> [--project]")}
 ${cmd("links", "[--json]")}
 ${cmd("remove", "<name> [--delete-files]")}
+${cmd("cache", "[info|clean] [repo-or-key] [--json]")}
 ${cmd("doctor", "[--fetch] [--json]")}
 
 ${c.bold("Global options")}
@@ -107,6 +111,7 @@ const COMMAND_ALLOWED_FLAGS = {
   link: new Set(["cwd", "project", "help"]),
   unlink: new Set(["cwd", "project", "help"]),
   links: new Set(["cwd", "json", "help"]),
+  cache: new Set(["cwd", "json", "help"]),
   doctor: new Set(["cwd", "fetch", "json", "help"]),
 };
 
@@ -219,6 +224,7 @@ const COMMAND_MAX_POSITIONAL = {
   link: 2,
   unlink: 1,
   links: 0,
+  cache: 2,
   doctor: 0,
 };
 
@@ -623,6 +629,78 @@ function main() {
     return;
   }
 
+  if (cmd === "cache") {
+    const sub = positional[1] || "info";
+    if (sub !== "info" && sub !== "clean" && sub !== "prune") {
+      throw new Error(`Unknown cache subcommand "${sub}". Usage: \`graft cache [info|clean] [repo-or-key] [--json]\``);
+    }
+    if (sub === "info" && positional[2]) {
+      throw new Error(`Unexpected extra argument(s) for \`graft cache info\`: ${positional.slice(2).join(", ")}.`);
+    }
+    if (sub === "clean" || sub === "prune") {
+      const target = positional[2] || null;
+      const res = cleanCache({ target });
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      const { c, g, formatTree } = ui;
+      const summary =
+        res.removedRepos.length === 0 && res.removedLocks.length === 0
+          ? "cache already clean"
+          : `freed ${formatBytes(res.freedBytes)} (${res.removedRepos.length} repo${res.removedRepos.length === 1 ? "" : "s"}, ${res.removedLocks.length} stale lock${res.removedLocks.length === 1 ? "" : "s"})`;
+      console.log(`${c.green(g.ok)} ${c.bold("graft cache clean")}  ${c.dim(summary)}`);
+      const rows = [
+        ...res.removedRepos.map((r) => ({
+          icon: c.red(g.del),
+          label: r.url || r.key,
+          detail: formatBytes(r.bytes),
+        })),
+        ...res.removedLocks.map((name) => ({
+          icon: c.yellow(g.del),
+          label: name,
+          detail: "stale lock",
+        })),
+      ];
+      for (const line of formatTree(rows)) console.log(line);
+      if (res.skippedActiveLocks > 0) {
+        console.warn(
+          `  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.yellow(`Skipped ${res.skippedActiveLocks} actively locked repo(s).`)}`,
+        );
+      }
+      return;
+    }
+
+    const info = inspectCache();
+    if (flags.json) {
+      console.log(JSON.stringify(info, null, 2));
+      return;
+    }
+    const { c, g, formatTree } = ui;
+    console.log(
+      `${c.bold("graft cache")} ${c.dim(`(${info.root})`)}  ${c.cyan(formatBytes(info.totalBytes))} ${c.dim(`${g.dot} ${info.repos.length} repo${info.repos.length === 1 ? "" : "s"}`)}`,
+    );
+    if (info.repos.length === 0) {
+      console.log(`  ${c.dim("(empty)")}`);
+    } else {
+      const rows = info.repos.map((r) => {
+        const modeTag = r.bare ? (r.partial ? "bare/blobless" : "bare") : "legacy-checkout";
+        return {
+          icon: r.bare ? c.green(g.ok) : c.yellow(g.warn),
+          label: r.url || r.key,
+          detail: `${formatBytes(r.bytes)}  ${modeTag}  (${r.key})`,
+        };
+      });
+      for (const line of formatTree(rows)) console.log(line);
+    }
+    if (info.staleLocks.length > 0) {
+      console.warn(
+        `  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.yellow(`${info.staleLocks.length} stale lock(s) found. Run \`graft cache clean\` to prune.`)}`,
+      );
+    }
+    return;
+  }
+
   if (cmd === "doctor") {
     const { cwd } = resolveCommandRoot(flags);
     const report = doctorMounts(cwd, { fetchRemote: Boolean(flags.fetch) });
@@ -632,8 +710,13 @@ function main() {
       const { c, g, formatTree, stateBadge } = ui;
       const envMeta = `${report.environment.platform}/${report.environment.arch} ${g.dot} Node ${report.environment.node} ${g.dot} ${report.environment.git || "git MISSING"}`;
       console.log(`${c.bold("graft doctor")} ${c.dim(`v${VERSION} (${envMeta})`)}`);
+      const cachePart = report.cache
+        ? `  ${g.dot}  Cache: ${report.cache.repoCount} repo${report.cache.repoCount === 1 ? "" : "s"} (${formatBytes(report.cache.totalBytes)})`
+        : "";
       console.log(
-        c.dim(`Mounts: ${report.mounts.length}  ${g.dot}  Machine links: ${report.links.machine.length}  ${g.dot}  Project links: ${report.links.projectLocal.length}`),
+        c.dim(
+          `Mounts: ${report.mounts.length}  ${g.dot}  Machine links: ${report.links.machine.length}  ${g.dot}  Project links: ${report.links.projectLocal.length}${cachePart}`,
+        ),
       );
       const rows = report.mounts.map((m) => {
         const badge = stateBadge(m.state);

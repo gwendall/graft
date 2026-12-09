@@ -201,10 +201,16 @@ function splitProtectedPrologue(lines, style, relPath) {
 function isMarkerLine(line, style) {
   if (style === "line") return line.startsWith(`// ${MARKER_PREFIX}`);
   if (style === "dash") return line.startsWith(`-- ${MARKER_PREFIX}`);
-  if (style === "block") return line.startsWith(`/* ${MARKER_PREFIX}`);
   if (style === "hash") return line.startsWith(`# ${MARKER_PREFIX}`);
-  if (style === "html") return line.startsWith(`<!-- ${MARKER_PREFIX}`);
-  if (style === "jsx") return line.startsWith(`{/* ${MARKER_PREFIX}`);
+  if (style === "block") {
+    return line.startsWith(`/* ${MARKER_PREFIX}`) && line.endsWith(" */") && line.indexOf("*/") === line.length - 2;
+  }
+  if (style === "html") {
+    return line.startsWith(`<!-- ${MARKER_PREFIX}`) && line.endsWith(" -->") && line.indexOf("-->") === line.length - 3;
+  }
+  if (style === "jsx") {
+    return line.startsWith(`{/* ${MARKER_PREFIX}`) && line.endsWith(" */}") && line.indexOf("*/}") === line.length - 3;
+  }
   return false;
 }
 
@@ -292,6 +298,78 @@ export function stampProvenanceHeader(text, relPath, meta) {
 
   const rebuilt = [...prologue, ...headerLines, ...lines.slice(restIndex)].join(eol);
   return hasBom ? `\uFEFF${rebuilt}` : rebuilt;
+}
+
+/**
+ * Returns true if `text` already carries a valid `@graft-source <repo>:<sourceRelPath>@<commit>`
+ * header at its expected position (or if stamping is a no-op for this file type/prologue).
+ * Used by `graft pull` to avoid rewriting headers on untouched files when only unrelated
+ * upstream files changed (zero diff noise & clean `git blame`).
+ */
+export function hasExpectedProvenanceHeader(text, relPath, { repo, sourceRelPath }) {
+  const style = commentStyleForFile(relPath);
+  if (!style || text.length === 0) return true;
+
+  const hasBom = text.startsWith("\uFEFF");
+  const body = hasBom ? text.slice(1) : text;
+  if (body.length === 0) return true;
+
+  const lines = body.split(/\r?\n/);
+  const { restIndex, skipStamp } = splitProtectedPrologue(lines, style, relPath);
+  if (skipStamp) return true;
+
+  const ext = path.extname(relPath).toLowerCase();
+  const prefix = `${repo}:${sourceRelPath}@`;
+  if (/[\r\n]/.test(prefix)) return true;
+  if (style === "html" && (prefix.includes("-->") || ((ext === ".xml" || ext === ".svg") && prefix.includes("--")))) {
+    return true;
+  }
+  if ((style === "block" || style === "jsx") && prefix.includes("*/")) {
+    return true;
+  }
+
+  const first = lines[restIndex] ?? "";
+  let open = "";
+  let close = "";
+  let expectedHint = "";
+  if (style === "line") {
+    open = `// ${MARKER_PREFIX}${prefix}`;
+    expectedHint = `// ${HINT_PREFIX}`;
+  } else if (style === "dash") {
+    open = `-- ${MARKER_PREFIX}${prefix}`;
+    expectedHint = `-- ${HINT_PREFIX}`;
+  } else if (style === "block") {
+    open = `/* ${MARKER_PREFIX}${prefix}`;
+    close = " */";
+    expectedHint = `/* ${HINT_PREFIX} */`;
+  } else if (style === "hash") {
+    open = `# ${MARKER_PREFIX}${prefix}`;
+    expectedHint = `# ${HINT_PREFIX}`;
+  } else if (style === "jsx") {
+    open = `{/* ${MARKER_PREFIX}${prefix}`;
+    close = " */}";
+    expectedHint = `{/* ${HINT_PREFIX} */}`;
+  } else {
+    open = `<!-- ${MARKER_PREFIX}${prefix}`;
+    close = " -->";
+    expectedHint = `<!-- ${HINT_PREFIX} -->`;
+  }
+
+  if (!first.startsWith(open)) return false;
+  if (close && !first.endsWith(close)) return false;
+  const shaPart = first.slice(open.length, close ? first.length - close.length : first.length);
+  if (!/^(?:[0-9a-f]{7,40}|local)$/i.test(shaPart)) return false;
+
+  const second = lines[restIndex + 1] ?? "";
+  if (second !== expectedHint) return false;
+
+  // Reject mispositioned headers sitting ABOVE a protected prologue (e.g. `'use client'` or `//go:build`)
+  const afterHeader = lines.slice(restIndex + 2);
+  if (afterHeader.length > 0 && splitProtectedPrologue(afterHeader, style, relPath).restIndex > 0) {
+    return false;
+  }
+
+  return true;
 }
 
 /**
