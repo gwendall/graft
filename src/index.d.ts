@@ -354,6 +354,7 @@ export function resolveSourceRepo(
   },
 ): { dir: string; isLocalCheckout: boolean; resolvedVia: string };
 export function expandRepoCandidates(repoSpec: string): string[];
+export function formatPrUrl(remoteUrl: string, branch: string): string | null;
 export function detectDefaultBranch(opts?: { localDir?: string | null; repoSpec?: string | null }): string;
 export function withCacheLock<T>(lockName: string, fn: () => T, opts?: { timeoutMs?: number; staleMs?: number }): T;
 export function withTempWorktree<T>(

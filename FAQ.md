@@ -9,7 +9,8 @@ This FAQ answers the hardest architectural, positioning, security, and day-2 que
 ### Does `graft` work across networks, teams, and CI - or only with locally hosted repos on one laptop?
 
 **It is 100% network-first.** You never need a local clone of the upstream repository:
-- `graft add`, `graft pull`, `graft push --branch ... --remote`, and `graft reconcile --remote` all talk directly to GitHub, GitLab, Bitbucket, or any Git remote over HTTPS or SSH (with automatic HTTPS <-> SSH fallback and a process-locked local cache in `~/.cache/graft`).
+- `graft add`, `graft pull`, `graft push --branch ... --remote`, and `graft reconcile --remote` all talk directly to **GitHub, GitHub Enterprise, GitLab (Cloud + deep nested subgroups + self-hosted), Bitbucket Cloud & Server, Codeberg, Gitea/Forgejo, Azure DevOps (`azure:org/proj/repo`), AWS CodeCommit, SourceHut (`srht:~user/repo`), or any HTTPS/SSH Git remote** (including custom ports, reverse-proxy subpaths, and corporate `HTTP_PROXY`), with automatic HTTPS <-> SSH fallback and a process-locked bare blobless cache in `~/.cache/graft`.
+- Supported shorthands: `owner/repo` (`github:`), `gitlab:group/sub/repo`, `bitbucket:team/repo`, `codeberg:org/repo`, `srht:~user/repo`, `azure:org/proj/repo`, or any full `https://`, `http://`, `ssh://`, `git://`, or SCP-style `user@host:path` URL. Embedded URL credentials are automatically stripped before writing `graft.json`, `links.json`, or `@graft-source` headers.
 - `graft link` + `graft watch` are purely **optional local accelerators** when you happen to have both repos cloned side-by-side on your laptop and want <50ms live-reload without symlinks.
 
 ### Teams have built internal vendoring scripts (`rsync`, bash) or used `git subtree` / `vendir` / Copybara before. What am I missing?

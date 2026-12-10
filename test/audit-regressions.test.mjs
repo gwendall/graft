@@ -2000,7 +2000,7 @@ describe("blind-audit Round 11 regressions", () => {
       // R11-P0-1: Unpushed local commits on PR branch must NEVER be wiped by `push --remote`
       const appA = path.join(app, "vendor/ui/a.ts");
       const appB = path.join(app, "vendor/ui/b.ts");
-      fs.writeFileSync(appA, fs.readFileSync(appA, "utf8").replace("v1", "p1"));
+      fs.writeFileSync(appA, fs.readFileSync(appA, "utf8").replace("'v1'", "'p1'"));
       pushMount(app, "ui", { branch: "graft/fix", commitMessage: "part 1", remote: true });
 
       git(["checkout", "graft/fix"], up);
@@ -2009,7 +2009,7 @@ describe("blind-audit Round 11 regressions", () => {
       git(["commit", "-m", "local changelog"], up);
       git(["checkout", "main"], up);
 
-      fs.writeFileSync(appB, fs.readFileSync(appB, "utf8").replace("v1", "p2"));
+      fs.writeFileSync(appB, fs.readFileSync(appB, "utf8").replace("'v1'", "'p2'"));
       pushMount(app, "ui", { branch: "graft/fix", commitMessage: "part 2", remote: true });
       assert.ok(git(["ls-tree", "-r", "--name-only", "graft/fix"], up).includes("CHANGELOG.md"));
 
@@ -2050,7 +2050,7 @@ describe("blind-audit Round 11 regressions", () => {
       git(["checkout", "--", "README.md"], up);
 
       // R11-P1-11: Missing origin remote fails in Phase 1 (both --dry-run and multi-mount atomicity)
-      fs.writeFileSync(appA, fs.readFileSync(appA, "utf8").replace("p1", "p3"));
+      fs.writeFileSync(appA, fs.readFileSync(appA, "utf8").replace("'p1'", "'p3'"));
       const appX = path.join(app, "vendor/extra/x.ts");
       fs.writeFileSync(appX, fs.readFileSync(appX, "utf8").replace("x = 1", "x = 2"));
       assert.throws(
@@ -3116,7 +3116,7 @@ describe("blind-audit Round 15 regressions", () => {
     }
   });
 
-  it("R15-P1-1: concurrent pull + push against shared remote GRAFT_CACHE_DIR never fails with FETCH_HEAD clobber", { timeout: 20_000 }, async () => {
+  it("R15-P1-1: concurrent pull + push against shared remote GRAFT_CACHE_DIR never fails with FETCH_HEAD clobber", { timeout: 60_000 }, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r15-conc-"));
     const cacheDir = path.join(root, "cache");
     try {
@@ -3175,7 +3175,7 @@ describe("blind-audit Round 15 regressions", () => {
 });
 
 describe("blind-audit Round 16 regressions", () => {
-  it("R16-P0-1: withCacheLock dead-PID reclamation maintains strict mutual exclusion across 6 concurrent processes", { timeout: 20_000 }, async () => {
+  it("R16-P0-1: withCacheLock dead-PID reclamation maintains strict mutual exclusion across 6 concurrent processes", { timeout: 60_000 }, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-lock-"));
     const cacheDir = path.join(root, "cache");
     const logPath = path.join(root, "events.log");

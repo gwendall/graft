@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { assertSafeSubpath, isFileRepoUrl, isLocalRepoPath, matchesPatterns, normalizePosixRel } from "./files.mjs";
-import { normalizeRepoKey, resolveLocalLink } from "./links.mjs";
+import { normalizeRepoKey, parseGitRemoteUrl, resolveLocalLink, stripUrlCredentials } from "./links.mjs";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -68,6 +68,25 @@ export function getRemoteUrl(repoDir, remoteName = "origin") {
 export function detectRepoSlug(repoDir) {
   const url = getRemoteUrl(repoDir, "origin");
   if (!url) return null;
+  const parsed = parseGitRemoteUrl(url);
+  if (parsed && !parsed.port) {
+    const { host } = parsed;
+    if (
+      host === "github.com" ||
+      host === "gitlab.com" ||
+      host === "bitbucket.org" ||
+      host === "codeberg.org" ||
+      host === "git.sr.ht" ||
+      host === "dev.azure.com" ||
+      host === "ssh.dev.azure.com" ||
+      host.endsWith(".visualstudio.com")
+    ) {
+      return normalizeRepoKey(url);
+    }
+  }
+  if (parsed) {
+    return stripUrlCredentials(url);
+  }
   return normalizeRepoKey(url);
 }
 
@@ -278,7 +297,7 @@ export function assertSafeRepoSpec(repoSpec) {
       throw new Error(`Unsafe SSH hostname in "${repoSpec}": hostname must not start with "-".`);
     }
   }
-  if (/^git@-/i.test(s)) {
+  if (/^[^:/]*@-/i.test(s)) {
     throw new Error(`Unsafe SSH hostname in "${repoSpec}": hostname must not start with "-".`);
   }
 }
@@ -514,14 +533,17 @@ export function getSourceCacheLockKey(cwd, mount, { mountName = "", localOverrid
   return `repo-${key}`;
 }
 
+const SCP_SSH_SPEC_RE = /^[a-zA-Z0-9._-]+@[^:/\s]+:.+/;
+
 /**
- * Expands a repo specifier into ordered clone URL candidates supporting HTTPS <-> SSH fallback.
+ * Expands a repo specifier into ordered clone URL candidates supporting HTTPS <-> SSH fallback
+ * across GitHub, GitLab, Bitbucket, Codeberg, SourceHut, Azure DevOps, AWS CodeCommit, and any self-hosted Git URL.
  */
 export function expandRepoCandidates(repoSpec) {
   if (!repoSpec || typeof repoSpec !== "string") return [];
   assertSafeRepoSpec(repoSpec);
   const s = repoSpec.trim();
-  if (s.includes("://") || s.startsWith("git@")) return [s];
+  if (s.includes("://") || SCP_SSH_SPEC_RE.test(s)) return [s];
 
   const preferSsh = String(process.env.GRAFT_GIT_PROTOCOL || "").toLowerCase() === "ssh";
   if (s.startsWith("gitlab:")) {
@@ -536,6 +558,28 @@ export function expandRepoCandidates(repoSpec) {
     const sshUrl = `git@bitbucket.org:${slug}.git`;
     return preferSsh ? [sshUrl, httpsUrl] : [httpsUrl, sshUrl];
   }
+  if (s.startsWith("codeberg:")) {
+    const slug = s.slice("codeberg:".length).replace(/\.git$/i, "");
+    const httpsUrl = `https://codeberg.org/${slug}.git`;
+    const sshUrl = `git@codeberg.org:${slug}.git`;
+    return preferSsh ? [sshUrl, httpsUrl] : [httpsUrl, sshUrl];
+  }
+  if (s.startsWith("srht:") || s.startsWith("sourcehut:")) {
+    const slug = (s.startsWith("srht:") ? s.slice("srht:".length) : s.slice("sourcehut:".length)).replace(/\.git$/i, "");
+    const httpsUrl = `https://git.sr.ht/${slug}`;
+    const sshUrl = `git@git.sr.ht:${slug}`;
+    return preferSsh ? [sshUrl, httpsUrl] : [httpsUrl, sshUrl];
+  }
+  if (s.startsWith("azure:")) {
+    const slug = s.slice("azure:".length).replace(/\.git$/i, "");
+    const parts = slug.split("/").filter(Boolean);
+    if (parts.length === 3) {
+      const [org, proj, repo] = parts;
+      const httpsUrl = `https://dev.azure.com/${org}/${proj}/_git/${repo}`;
+      const sshUrl = `git@ssh.dev.azure.com:v3/${org}/${proj}/${repo}`;
+      return preferSsh ? [sshUrl, httpsUrl] : [httpsUrl, sshUrl];
+    }
+  }
   const slug = (s.startsWith("github:") ? s.slice("github:".length) : s).replace(/\.git$/i, "");
   const httpsUrl = `https://github.com/${slug}.git`;
   const sshUrl = `git@github.com:${slug}.git`;
@@ -544,11 +588,55 @@ export function expandRepoCandidates(repoSpec) {
 
 export function formatPrUrl(remoteUrl, branch) {
   if (!remoteUrl || !branch) return null;
+  const parsed = parseGitRemoteUrl(remoteUrl);
+  if (!parsed) return null;
   const encBranch = encodeURIComponent(branch);
-  const gh = remoteUrl.match(/(?:github\.com[:/])([^/]+\/[^/]+?)(?:\.git)?$/i);
-  if (gh) return `https://github.com/${gh[1]}/pull/new/${encBranch}`;
-  const gl = remoteUrl.match(/(?:gitlab\.com[:/])(.+?)(?:\.git)?$/i);
-  if (gl) return `https://gitlab.com/${gl[1]}/-/merge_requests/new?merge_request[source_branch]=${encBranch}`;
+  const proto = parsed.scheme === "http" ? "http" : "https";
+  const hostPort = `${parsed.host}${parsed.port ? `:${parsed.port}` : ""}`;
+  const { host, path: repoPath } = parsed;
+
+  // Azure DevOps (Cloud HTTPS, SSH v3, and legacy visualstudio.com)
+  if (host === "dev.azure.com") {
+    const m = repoPath.match(/^([^/]+)\/([^/]+)\/_git\/([^/]+)$/i);
+    if (m) return `https://dev.azure.com/${m[1]}/${m[2]}/_git/${m[3]}/pullrequestcreate?sourceRef=${encBranch}`;
+  }
+  if (host === "ssh.dev.azure.com") {
+    const m = repoPath.match(/^v3\/([^/]+)\/([^/]+)\/([^/]+)$/i);
+    if (m) return `https://dev.azure.com/${m[1]}/${m[2]}/_git/${m[3]}/pullrequestcreate?sourceRef=${encBranch}`;
+  }
+  if (host.endsWith(".visualstudio.com")) {
+    const org = host.slice(0, -".visualstudio.com".length);
+    const m = repoPath.match(/^(?:DefaultCollection\/)?([^/]+)\/_git\/([^/]+)$/i);
+    if (org && m) return `https://dev.azure.com/${org}/${m[1]}/_git/${m[2]}/pullrequestcreate?sourceRef=${encBranch}`;
+  }
+
+  // GitHub & GitHub Enterprise
+  if (host === "github.com" || host.includes("github")) {
+    return `${proto}://${hostPort}/${repoPath}/pull/new/${encBranch}`;
+  }
+
+  // GitLab & self-hosted GitLab (including deeply nested subgroups)
+  if (host === "gitlab.com" || host.includes("gitlab")) {
+    return `${proto}://${hostPort}/${repoPath}/-/merge_requests/new?merge_request[source_branch]=${encBranch}`;
+  }
+
+  // Bitbucket Cloud & Bitbucket Server / Data Center
+  if (host === "bitbucket.org") {
+    return `https://bitbucket.org/${repoPath}/pull-requests/new?source=${encBranch}`;
+  }
+  if (host.includes("bitbucket")) {
+    const scm = repoPath.match(/^scm\/([^/]+)\/([^/]+)$/i);
+    if (scm) {
+      return `${proto}://${hostPort}/projects/${scm[1]}/repos/${scm[2]}/pull-requests?create&sourceBranch=refs/heads/${encBranch}`;
+    }
+    return `${proto}://${hostPort}/${repoPath}/pull-requests/new?source=${encBranch}`;
+  }
+
+  // Codeberg, Gitea, and Forgejo (Cloud & self-hosted)
+  if (host === "codeberg.org" || host.includes("gitea") || host.includes("forgejo")) {
+    return `${proto}://${hostPort}/${repoPath}/compare/${encBranch}`;
+  }
+
   return null;
 }
 

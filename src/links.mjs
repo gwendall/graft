@@ -25,26 +25,121 @@ export function getGlobalLinksPath() {
   return path.join(getConfigRoot(), "links.json");
 }
 
+const SCP_SSH_RE = /^([a-zA-Z0-9._-]+)@([^:/\s]+):(.+)$/;
+
 /**
- * Normalizes GitHub/GitLab/Bitbucket URLs and shorthand slugs into a stable canonical key
- * so `graft link` matches regardless of whether a user prefers HTTPS or SSH.
+ * Parses an HTTP(S), SSH, Git, or SCP-style Git remote URL into normalized components
+ * without leaking embedded credentials (`user:token@`). Returns `null` for non-URLs or `file://`.
+ */
+export function parseGitRemoteUrl(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || /^file:\/\//i.test(s)) return null;
+
+  if (/^(?:https?|ssh|git):\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      const scheme = u.protocol.replace(/:$/, "").toLowerCase();
+      const host = u.hostname.toLowerCase();
+      if (!host) return null;
+      const defaultPort = scheme === "https" ? "443" : scheme === "http" ? "80" : scheme === "ssh" ? "22" : "9418";
+      const port = u.port && u.port !== defaultPort ? u.port : "";
+      const repoPath = decodeURIComponent(u.pathname).replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+      if (!repoPath) return null;
+      return { scheme, user: u.username || "", host, port, path: repoPath };
+    } catch {
+      return null;
+    }
+  }
+
+  const scp = s.match(SCP_SSH_RE);
+  if (scp) {
+    const [, user, rawHost, rawPath] = scp;
+    const host = rawHost.toLowerCase();
+    const repoPath = rawPath.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+    if (!repoPath) return null;
+    return { scheme: "ssh", user, host, port: "", path: repoPath };
+  }
+
+  return null;
+}
+
+/**
+ * Strips embedded HTTP(S) basic-auth credentials (`user:token@`) or SSH passwords from a remote URL
+ * so secrets never leak into `graft.json`, `links.json`, or `@graft-source` headers.
+ */
+export function stripUrlCredentials(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  const s = raw.trim();
+  if (/^(?:https?|ssh|git):\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        u.username = "";
+        u.password = "";
+      } else {
+        u.password = "";
+      }
+      return u.toString().replace(/\/+$/, "");
+    } catch {
+      return s;
+    }
+  }
+  return s;
+}
+
+/**
+ * Normalizes GitHub, GitLab, Bitbucket, Codeberg, SourceHut, Azure DevOps, AWS CodeCommit,
+ * and self-hosted Git URLs/shorthands into a stable, credential-free canonical key
+ * so `graft link` and `graft cache` match across HTTPS, `ssh://`, and SCP-style SSH.
  */
 export function normalizeRepoKey(repoSpec) {
   if (!repoSpec || typeof repoSpec !== "string") return "";
   let s = repoSpec.trim();
-  if (s.startsWith("github:")) s = s.slice("github:".length);
-  const ghHttps = s.match(/^https?:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
-  if (ghHttps) return ghHttps[1];
-  const ghSsh = s.match(/^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/i);
-  if (ghSsh) return ghSsh[1];
-  const glHttps = s.match(/^https?:\/\/gitlab\.com\/(.+?)(?:\.git)?\/?$/i);
-  if (glHttps) return `gitlab:${glHttps[1]}`;
-  const glSsh = s.match(/^git@gitlab\.com:(.+?)(?:\.git)?$/i);
-  if (glSsh) return `gitlab:${glSsh[1]}`;
-  const bbHttps = s.match(/^https?:\/\/bitbucket\.org\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
-  if (bbHttps) return `bitbucket:${bbHttps[1]}`;
-  const bbSsh = s.match(/^git@bitbucket\.org:([^/]+\/[^/]+?)(?:\.git)?$/i);
-  if (bbSsh) return `bitbucket:${bbSsh[1]}`;
+  if (!s) return "";
+
+  if (s.startsWith("github:")) return s.slice("github:".length).replace(/\.git$/i, "").replace(/\/+$/, "");
+  if (s.startsWith("gitlab:")) return `gitlab:${s.slice("gitlab:".length).replace(/\.git$/i, "").replace(/\/+$/, "")}`;
+  if (s.startsWith("bitbucket:")) {
+    return `bitbucket:${s.slice("bitbucket:".length).replace(/\.git$/i, "").replace(/\/+$/, "")}`;
+  }
+  if (s.startsWith("codeberg:")) {
+    return `codeberg:${s.slice("codeberg:".length).replace(/\.git$/i, "").replace(/\/+$/, "")}`;
+  }
+  if (s.startsWith("srht:") || s.startsWith("sourcehut:")) {
+    const rest = s.startsWith("srht:") ? s.slice("srht:".length) : s.slice("sourcehut:".length);
+    return `srht:${rest.replace(/\.git$/i, "").replace(/\/+$/, "")}`;
+  }
+  if (s.startsWith("azure:")) {
+    return `azure:${s.slice("azure:".length).replace(/\.git$/i, "").replace(/\/+$/, "")}`;
+  }
+
+  const parsed = parseGitRemoteUrl(s);
+  if (parsed) {
+    const { host, port, path: repoPath } = parsed;
+    if (!port) {
+      if (host === "github.com") return repoPath;
+      if (host === "gitlab.com") return `gitlab:${repoPath}`;
+      if (host === "bitbucket.org") return `bitbucket:${repoPath}`;
+      if (host === "codeberg.org") return `codeberg:${repoPath}`;
+      if (host === "git.sr.ht") return `srht:${repoPath}`;
+      if (host === "dev.azure.com") {
+        const m = repoPath.match(/^([^/]+)\/([^/]+)\/_git\/([^/]+)$/i);
+        if (m) return `azure:${m[1]}/${m[2]}/${m[3]}`;
+      }
+      if (host === "ssh.dev.azure.com") {
+        const m = repoPath.match(/^v3\/([^/]+)\/([^/]+)\/([^/]+)$/i);
+        if (m) return `azure:${m[1]}/${m[2]}/${m[3]}`;
+      }
+      if (host.endsWith(".visualstudio.com")) {
+        const org = host.slice(0, -".visualstudio.com".length);
+        const m = repoPath.match(/^(?:DefaultCollection\/)?([^/]+)\/_git\/([^/]+)$/i);
+        if (org && m) return `azure:${org}/${m[1]}/${m[2]}`;
+      }
+    }
+    return `${host}${port ? `:${port}` : ""}/${repoPath}`;
+  }
+
   return s.replace(/\.git$/i, "").replace(/\/+$/, "");
 }
 

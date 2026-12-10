@@ -34,7 +34,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:fast": "node --test test/graft.test.mjs test/cli.test.mjs test/chaos.test.mjs test/reconcile.test.mjs test/scenarios.test.mjs test/audit-v041.test.mjs test/dogfooding-hardening.test.mjs",
+    "test:fast": "node --test test/graft.test.mjs test/cli.test.mjs test/chaos.test.mjs test/reconcile.test.mjs test/scenarios.test.mjs test/audit-v041.test.mjs test/dogfooding-hardening.test.mjs test/forges-simulation.test.mjs",
     "eval:stress": "node test/stress.eval.mjs",
     "test:all": "node --test test/*.test.mjs && node test/stress.eval.mjs"
   },
