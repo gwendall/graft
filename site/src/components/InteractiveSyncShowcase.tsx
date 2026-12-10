@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CopyTextButton } from "@/components/CopyTextButton";
+import { handleTablistKeyDown } from "@/lib/keyboard";
 import { assetPath } from "@/lib/paths";
 
 export interface HighlightedInstallTab {
@@ -38,7 +39,7 @@ export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
         aria-label="Install method"
         className="mb-3 inline-flex flex-wrap items-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-elevated)] p-1"
       >
-        {tabs.map((tab) => {
+        {tabs.map((tab, idx) => {
           const isActive = tab.id === active.id;
           return (
             <button
@@ -46,7 +47,9 @@ export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
               type="button"
               role="tab"
               aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => setActiveId(tab.id)}
+              onKeyDown={(e) => handleTablistKeyDown(e, idx, tabs.length, (next) => setActiveId(tabs[next].id))}
               className={`cursor-pointer rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors ${
                 isActive
                   ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm"
@@ -108,7 +111,7 @@ export function SyncSurfaceShowcase({
           { id: "simulator" as const, label: "Interactive Simulator" },
           { id: "gif" as const, label: "CLI Recording" },
           { id: "json" as const, label: "JSON Contract" },
-        ].map((tab) => {
+        ].map((tab, idx, list) => {
           const active = surface === tab.id;
           return (
             <button
@@ -116,7 +119,9 @@ export function SyncSurfaceShowcase({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => setSurface(tab.id)}
+              onKeyDown={(e) => handleTablistKeyDown(e, idx, list.length, (next) => setSurface(list[next].id))}
               className={`-mb-px cursor-pointer border-b-2 pb-3 text-sm font-medium transition-colors ${
                 active
                   ? "border-[var(--accent)] text-[var(--ink)]"
@@ -143,7 +148,9 @@ export function SyncSurfaceShowcase({
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => setStepIdx(idx)}
+                    onKeyDown={(e) => handleTablistKeyDown(e, idx, steps.length, setStepIdx)}
                     className={`-mb-px flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                       active
                         ? "border-emerald-400 text-white"
@@ -250,7 +257,11 @@ export function SyncSurfaceShowcase({
                 type="button"
                 role="tab"
                 aria-selected={gifTab === "workflow"}
+                tabIndex={gifTab === "workflow" ? 0 : -1}
                 onClick={() => setGifTab("workflow")}
+                onKeyDown={(e) =>
+                  handleTablistKeyDown(e, 0, 2, (next) => setGifTab(next === 0 ? "workflow" : "reconcile"))
+                }
                 className={`-mb-px cursor-pointer border-b-2 py-3 text-sm font-medium transition-colors ${
                   gifTab === "workflow"
                     ? "border-emerald-400 text-white"
@@ -263,7 +274,11 @@ export function SyncSurfaceShowcase({
                 type="button"
                 role="tab"
                 aria-selected={gifTab === "reconcile"}
+                tabIndex={gifTab === "reconcile" ? 0 : -1}
                 onClick={() => setGifTab("reconcile")}
+                onKeyDown={(e) =>
+                  handleTablistKeyDown(e, 1, 2, (next) => setGifTab(next === 0 ? "workflow" : "reconcile"))
+                }
                 className={`-mb-px cursor-pointer border-b-2 py-3 text-sm font-medium transition-colors ${
                   gifTab === "reconcile"
                     ? "border-emerald-400 text-white"

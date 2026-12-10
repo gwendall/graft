@@ -92,7 +92,7 @@ export function Composer({ placeholder = "Message..." }) {
   return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
 }
 
-// src/vendor/ui-kit/theme.ts (forked — stays green in check)
+// src/vendor/ui-kit/theme.ts (forked, stays green in check)
 export const accent = "#2563eb";
 export const radius = 12;`,
     terminalLines: [
@@ -159,7 +159,7 @@ export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
   return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
 }
 
-// packages/ui/src/theme.ts (untouched — fork never leaks)
+// packages/ui/src/theme.ts (untouched, fork never leaks)
 export const accent = "#059669";
 export const radius = 16;`,
     consumerCode: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@f8e9d0a
@@ -272,7 +272,7 @@ graft watch`,
   {
     id: "ts",
     label: "TypeScript API",
-    subtitle: "graft-sync — pure ESM, zero dependencies, strict TypeScript declarations",
+    subtitle: "graft-sync: pure ESM, zero dependencies, strict TypeScript declarations",
     lang: "typescript",
     docsHref: "/docs/reference/api",
     code: `import { addMount, pushMount, reconcileMounts } from "graft-sync";
@@ -299,7 +299,7 @@ console.log(rec.exitCode, rec.pushedUpstream);`,
   {
     id: "ci",
     label: "GitHub Action",
-    subtitle: "Autonomous bidirectional sync — verifies tests before pushing upstream",
+    subtitle: "Autonomous bidirectional sync that verifies tests before pushing upstream",
     lang: "yaml",
     docsHref: "/docs/guides/workflows-and-agents",
     code: `name: Graft Reconcile
@@ -399,7 +399,8 @@ export default async function HomePage() {
     <div className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--ink)]">
       <Navbar active="home" />
 
-      {/* Hero — Pure neutral canvas, generous whitespace, zero grid or pill slop */}
+      <main id="main-content" tabIndex={-1} className="outline-none">
+      {/* Hero: pure neutral canvas, generous whitespace, zero grid or pill slop */}
       <section className="pt-20 pb-24 sm:pt-28 sm:pb-28">
         <div className="mx-auto max-w-6xl px-5 text-center sm:px-6">
           <h1 className="mx-auto max-w-4xl text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-[var(--ink)] sm:text-5xl">
@@ -409,7 +410,7 @@ export default async function HomePage() {
 
           <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-[var(--ink-muted)]">
             Sync source code over HTTPS or SSH from GitHub, GitLab, Bitbucket, Codeberg, Forgejo,
-            Azure DevOps, or any Git server — with zero local clone required, real Git 3-way merge,
+            Azure DevOps, or any Git server, with zero local clone required, real Git 3-way merge,
             and worktree-isolated PR pushes.
           </p>
 
@@ -629,6 +630,7 @@ export default async function HomePage() {
           </div>
         </div>
       </section>
+      </main>
 
       {/* Footer */}
       <footer className="border-t border-[var(--hairline)] py-10">

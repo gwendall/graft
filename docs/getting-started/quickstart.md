@@ -1,12 +1,12 @@
 # Quickstart (2 Minutes)
 
-Share any real source folder across Git repositories over HTTPS or SSH — **without migrating to a monorepo, publishing private npm packages, or cloning the upstream repo locally**.
+Share any real source folder across Git repositories over HTTPS or SSH, **without migrating to a monorepo, publishing private npm packages, or cloning the upstream repo locally**.
 
 ## Prerequisites
 
 - **Node.js >= 20** (or **Bun**)
 - **Git** (`>= 2.25` recommended for blobless partial clones)
-- **Zero runtime dependencies** — `graft-sync` is pure ESM and installs in seconds.
+- **Zero runtime dependencies**: `graft-sync` is pure ESM and installs in seconds.
 
 ## 1. Install or Run Directly
 
@@ -24,7 +24,7 @@ bunx graft-sync --help
 
 ## 2. Mount a Folder from Any Git Repo
 
-Inside your **consumer repository**, run `graft add`. No local clone of the upstream repository is needed — `graft` clones a tiny bare blobless cache (`--filter=blob:none`) and reads only the files inside `--from`.
+Inside your **consumer repository**, run `graft add`. No local clone of the upstream repository is needed: `graft` clones a tiny bare blobless cache (`--filter=blob:none`) and reads only the files inside `--from`.
 
 ```bash
 graft add ui-kit \
@@ -55,7 +55,7 @@ graft pull
 
 ## 4. Push Local Bugfixes Back Upstream as a PR
 
-Fixed a bug in `src/vendor/ui-kit/Composer.tsx` while debugging your consumer app? Send it back upstream in one command — **even without a local checkout of the upstream repo**:
+Fixed a bug in `src/vendor/ui-kit/Composer.tsx` while debugging your consumer app? Send it back upstream in one command, **even without a local checkout of the upstream repo**:
 
 ```bash
 graft push ui-kit \
@@ -75,7 +75,7 @@ graft link acme/design-system ~/code/design-system
 graft watch
 ```
 
-Every `Cmd+S` in `~/code/design-system` writes real atomic files into your consumer repo in `<50ms` — zero symlinks, so Metro / Expo, Next.js, Vite, Xcode, and Docker never break.
+Every `Cmd+S` in `~/code/design-system` writes real atomic files into your consumer repo in `<50ms` with zero symlinks, so Metro / Expo, Next.js, Vite, Xcode, and Docker never break.
 
 ## 6. Enforce Clean Sync in CI
 
@@ -92,6 +92,6 @@ graft reconcile --remote --verify "pnpm test" --json
 
 ## Next Steps
 
-- [How It Works](/docs/guides/how-it-works) — canonical hashing, bare blobless cache, 3-way merge, and worktree isolation.
-- [Multi-Forge Support](/docs/guides/multi-forge) — GitHub, GitLab subgroups, Bitbucket, Codeberg, Gitea/Forgejo, Azure DevOps, AWS CodeCommit, SourceHut & corporate proxies.
-- [CLI Reference](/docs/reference/cli) — every command, flag, `--json` contract, and exit code.
+- [How It Works](/docs/guides/how-it-works): canonical hashing, bare blobless cache, 3-way merge, and worktree isolation.
+- [Multi-Forge Support](/docs/guides/multi-forge): GitHub, GitLab subgroups, Bitbucket, Codeberg, Gitea/Forgejo, Azure DevOps, AWS CodeCommit, SourceHut & corporate proxies.
+- [CLI Reference](/docs/reference/cli): every command, flag, `--json` contract, and exit code.

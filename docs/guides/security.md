@@ -16,7 +16,7 @@ Because `graft.json` is committed to Git, a malicious PR could try to point a mo
 A repository or local folder could contain symlinks pointing outside the repository root to exfiltrate secrets or overwrite host files.
 
 - **Git-tree mode `120000` blocking**: direct Git tree reads inspect every entry's Git mode and reject symlinks inside `mount.from` before reading or writing a single byte.
-- **Filesystem `lstatSync` segment walking**: every ancestor directory and leaf file on both upstream and consumer sides is verified with `lstatSync` — blocking POSIX symlinks AND Windows NTFS directory junctions (`fs.symlinkSync(..., "junction")`) across `add`, `pull`, `push`, `check`, `watch`, `remove`, and `doctor`.
+- **Filesystem `lstatSync` segment walking**: every ancestor directory and leaf file on both upstream and consumer sides is verified with `lstatSync`, blocking POSIX symlinks AND Windows NTFS directory junctions (`fs.symlinkSync(..., "junction")`) across `add`, `pull`, `push`, `check`, `watch`, `remove`, and `doctor`.
 
 ## 3. Git Option Injection & Credential Hygiene
 
@@ -27,7 +27,7 @@ A repository or local folder could contain symlinks pointing outside the reposit
 ## 4. Atomicity, Concurrency & Cross-OS Safety
 
 - **Atomic file writes**: `writeFileAtomic()` writes to a sibling temporary file and atomically renames (with Windows lock-safe `EBUSY`/`EPERM` retry handling).
-- **Cross-process atomic locking**: shared remote cache directories and consumer workspaces use atomic `O_EXCL` lockfiles with atomic `.reclaim` dead-PID recovery — tested under 6-process concurrent `pull` + `push` contention on Linux, macOS, and Windows.
+- **Cross-process atomic locking**: shared remote cache directories and consumer workspaces use atomic `O_EXCL` lockfiles with atomic `.reclaim` dead-PID recovery, tested under 6-process concurrent `pull` + `push` contention on Linux, macOS, and Windows.
 - **Case-only rename safety**: APFS (macOS) and NTFS (Windows) case-insensitive filesystems (`Foo.ts` → `foo.ts` and `Components/` → `components/`) are handled atomically with pre-flight blocker detection and exact Git index updates.
 - **Upstream `.gitignore` protection**: `graft` never leaks upstream build artifacts (`.build/`, `target/`, `node_modules/`, etc.) into consumer repos and refuses to push files ignored by upstream `.gitignore`.
 - **Protected branch safeguards**: `--force-push` is strictly refused on `main`, `master`, `develop`, `production`, the upstream default branch, or the mount's tracked `ref`.
