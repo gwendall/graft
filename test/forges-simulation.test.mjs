@@ -2,6 +2,7 @@ import "./_isolate-env.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -67,9 +68,36 @@ function spawnSimServer(mode, config = {}) {
           const info = JSON.parse(buf.slice(0, nl));
           resolve({
             ...info,
-            async getStats(statsPath) {
-              const res = await fetch(`http://127.0.0.1:${info.port}${statsPath}`);
-              return res.json();
+            getStats(statsPath) {
+              // Use a fresh direct TCP connection (agent: false) so long synchronous execFileSync
+              // Git operations never leave stale pooled keep-alive sockets in undici (Windows CI)
+              // and HTTP_PROXY env vars never interfere with localhost stats polling.
+              return new Promise((resStats, rejStats) => {
+                const req = http.get(
+                  {
+                    hostname: "127.0.0.1",
+                    port: info.port,
+                    path: statsPath,
+                    agent: false,
+                    headers: { Connection: "close" },
+                  },
+                  (resp) => {
+                    let body = "";
+                    resp.setEncoding("utf8");
+                    resp.on("data", (chunk) => {
+                      body += chunk;
+                    });
+                    resp.on("end", () => {
+                      try {
+                        resStats(JSON.parse(body));
+                      } catch (err) {
+                        rejStats(err);
+                      }
+                    });
+                  },
+                );
+                req.on("error", rejStats);
+              });
             },
             close() {
               return new Promise((done) => {

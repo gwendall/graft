@@ -33,8 +33,10 @@ function findGitHttpBackend() {
 if (mode === "proxy") {
   let proxiedRequests = 0;
   const server = http.createServer((clientReq, clientRes) => {
+    clientReq.on("error", () => {});
+    clientRes.on("error", () => {});
     if (clientReq.url === "/__proxy_stats") {
-      clientRes.writeHead(200, { "Content-Type": "application/json" });
+      clientRes.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
       clientRes.end(JSON.stringify({ proxiedRequests }));
       return;
     }
@@ -43,17 +45,20 @@ if (mode === "proxy") {
     try {
       target = new URL(clientReq.url);
     } catch {
-      clientRes.writeHead(400);
+      clientRes.writeHead(400, { Connection: "close" });
       clientRes.end("Bad Proxy URL\n");
       return;
     }
+    const forwardHeaders = { ...clientReq.headers };
+    delete forwardHeaders["proxy-connection"];
     const upstreamReq = http.request(
       {
         hostname: target.hostname,
         port: target.port || 80,
         path: `${target.pathname}${target.search}`,
         method: clientReq.method,
-        headers: clientReq.headers,
+        headers: forwardHeaders,
+        agent: false,
       },
       (upstreamRes) => {
         clientRes.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
@@ -62,13 +67,15 @@ if (mode === "proxy") {
     );
     upstreamReq.on("error", (err) => {
       if (!clientRes.headersSent) {
-        clientRes.writeHead(502);
+        clientRes.writeHead(502, { Connection: "close" });
         clientRes.end(String(err));
       }
     });
     clientReq.pipe(upstreamReq);
   });
+  server.keepAliveTimeout = 60_000;
 
+  server.keepAliveTimeout = 60_000;
   server.listen(0, "127.0.0.1", () => {
     const { port } = server.address();
     process.stdout.write(`${JSON.stringify({ port, url: `http://127.0.0.1:${port}` })}\n`);
@@ -81,9 +88,11 @@ if (mode === "proxy") {
   const requests = [];
 
   const server = http.createServer((req, res) => {
+    req.on("error", () => {});
+    res.on("error", () => {});
     const rawUrl = req.url || "/";
     if (rawUrl === "/__forge_stats") {
-      res.writeHead(200, { "Content-Type": "application/json" });
+      res.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
       res.end(JSON.stringify({ requests }));
       return;
     }
@@ -178,6 +187,7 @@ if (mode === "proxy") {
     req.pipe(cgi.stdin);
   });
 
+  server.keepAliveTimeout = 60_000;
   server.listen(0, "127.0.0.1", () => {
     const { port } = server.address();
     process.stdout.write(`${JSON.stringify({ port, baseUrl: `http://127.0.0.1:${port}${pathPrefix}` })}\n`);
