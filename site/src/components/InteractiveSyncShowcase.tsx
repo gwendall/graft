@@ -477,10 +477,10 @@ export function SyncSurfaceShowcase({
       {/* Surface 3: Headless JSON Contract */}
       {surface === "json" && (
         <div className="panel-enter grid gap-4 md:grid-cols-2">
-          <div className="glass-panel overflow-hidden rounded-2xl shadow-xl shadow-black/50">
-            <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-white/[0.02] px-4 py-2.5">
-              <span className="font-mono text-[12px] text-emerald-300">$ graft status --json</span>
-              <span className="font-mono text-[10.5px] text-[var(--ink-dim)]">exit 0 / 1</span>
+          <div className="glass-panel min-w-0 overflow-hidden rounded-2xl shadow-xl shadow-black/50">
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] bg-white/[0.02] px-4 py-2.5">
+              <span className="min-w-0 truncate font-mono text-[12px] text-emerald-300">$ graft status --json</span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-[var(--ink-dim)]">exit 0 / 1</span>
             </div>
             <div
               className="code-surface overflow-x-auto bg-[#060a09] p-4"
@@ -488,10 +488,10 @@ export function SyncSurfaceShowcase({
             />
           </div>
 
-          <div className="glass-panel overflow-hidden rounded-2xl shadow-xl shadow-black/50">
-            <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-white/[0.02] px-4 py-2.5">
-              <span className="font-mono text-[12px] text-teal-300">$ graft reconcile --remote --verify &quot;pnpm test&quot; --json</span>
-              <span className="font-mono text-[10.5px] text-[var(--ink-dim)]">exit 0 / 1 / 2 / 3</span>
+          <div className="glass-panel min-w-0 overflow-hidden rounded-2xl shadow-xl shadow-black/50">
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] bg-white/[0.02] px-4 py-2.5">
+              <span className="min-w-0 truncate font-mono text-[12px] text-teal-300">$ graft reconcile --remote --verify &quot;pnpm test&quot; --json</span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-[var(--ink-dim)]">exit 0 / 1 / 2 / 3</span>
             </div>
             <div
               className="code-surface overflow-x-auto bg-[#060a09] p-4"

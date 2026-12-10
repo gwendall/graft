@@ -134,12 +134,14 @@ body {
 
 .doc-prose code {
   font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  font-size: 0.86em;
+  font-size: 0.85em;
   background: rgba(110, 231, 183, 0.08);
   border: 1px solid rgba(110, 231, 183, 0.11);
   padding: 0.12rem 0.38rem;
   border-radius: 0.35rem;
   color: #a7f3d0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .doc-prose pre {
@@ -261,26 +263,48 @@ body {
   color: #e4f5ee;
 }
 
+.doc-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.25rem 0;
+  border: 1px solid var(--hairline);
+  border-radius: 0.85rem;
+  background: rgba(255, 255, 255, 0.015);
+}
+
 .doc-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 1.25rem 0;
-  font-size: 0.89rem;
+  margin: 0;
+  font-size: 0.86rem;
 }
 
 .doc-prose th {
   text-align: left;
-  padding: 0.65rem 0.75rem;
+  padding: 0.65rem 0.8rem;
   border-bottom: 1px solid var(--hairline-strong);
   color: var(--ink);
   font-weight: 600;
   background: rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
 }
 
 .doc-prose td {
-  padding: 0.6rem 0.75rem;
+  padding: 0.65rem 0.85rem;
   border-bottom: 1px solid var(--hairline);
   vertical-align: top;
+}
+
+.doc-prose tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.doc-prose td code {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .doc-prose hr {

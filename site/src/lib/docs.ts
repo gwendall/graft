@@ -216,6 +216,10 @@ export async function getDocPage(slug: string[]): Promise<DocPage | null> {
 
   let html = marked.parse(rewritten, { renderer, gfm: true }) as string;
 
+  // Wrap every Markdown table in a horizontally scrollable container so wide tables
+  // never overflow the middle reading column or collide with the right TOC rail.
+  html = html.replace(/<table(\b[^>]*)>([\s\S]*?)<\/table>/g, '<div class="doc-table-wrap"><table$1>$2</table></div>');
+
   for (const block of codeBlocks) {
     const highlighted = await highlightCode(block.code, block.lang);
     const label = langLabel(block.lang);

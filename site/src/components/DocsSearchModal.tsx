@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { assetPath } from "@/lib/paths";
 
 interface SearchEntry {
@@ -29,8 +30,13 @@ const SEARCH_INDEX: SearchEntry[] = [
 
 export function DocsSearchTrigger() {
   const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -82,11 +88,13 @@ export function DocsSearchTrigger() {
         </kbd>
       </button>
 
-      {open && (
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-20 backdrop-blur-md"
-          onClick={() => setOpen(false)}
-        >
+      {open &&
+        mounted &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-20 backdrop-blur-md"
+            onClick={() => setOpen(false)}
+          >
           <div
             className="panel-enter w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[#0c1311] shadow-2xl shadow-black/80"
             role="dialog"
@@ -169,7 +177,8 @@ export function DocsSearchTrigger() {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );
