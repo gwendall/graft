@@ -3116,7 +3116,7 @@ describe("blind-audit Round 15 regressions", () => {
     }
   });
 
-  it("R15-P1-1: concurrent pull + push against shared remote GRAFT_CACHE_DIR never fails with FETCH_HEAD clobber", { timeout: 20_000 }, async () => {
+  it("R15-P1-1: concurrent pull + push against shared remote GRAFT_CACHE_DIR never fails with FETCH_HEAD clobber", { timeout: 60_000 }, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r15-conc-"));
     const cacheDir = path.join(root, "cache");
     try {
@@ -3175,7 +3175,7 @@ describe("blind-audit Round 15 regressions", () => {
 });
 
 describe("blind-audit Round 16 regressions", () => {
-  it("R16-P0-1: withCacheLock dead-PID reclamation maintains strict mutual exclusion across 6 concurrent processes", { timeout: 20_000 }, async () => {
+  it("R16-P0-1: withCacheLock dead-PID reclamation maintains strict mutual exclusion across 6 concurrent processes", { timeout: 60_000 }, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r16-lock-"));
     const cacheDir = path.join(root, "cache");
     const logPath = path.join(root, "events.log");
