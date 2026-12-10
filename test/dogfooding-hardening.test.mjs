@@ -173,7 +173,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const upstream = path.join(root, "upstream");
       const consumer = path.join(root, "consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       git(["clone", bare, upstream], root);
       git(["config", "user.name", "Graft Eval"], upstream);
       git(["config", "user.email", "eval@graft.dev"], upstream);
@@ -306,7 +306,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const seed = path.join(root, "seed");
       const consumer = path.join(root, "consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       // Enable Git partial-clone filter on the bare test remote (mirrors GitHub/GitLab/Bitbucket servers!)
       git(["config", "uploadpack.allowFilter", "true"], bare);
       git(["config", "uploadpack.allowAnySHA1InWant", "true"], bare);
@@ -625,7 +625,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const up = path.join(root, "brackets-up");
       const consumer = path.join(root, "brackets-consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       git(["clone", bare, up], root);
       git(["config", "user.name", "T"], up);
       git(["config", "user.email", "t@t"], up);
@@ -763,7 +763,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const otherClone = path.join(root, "other-clone");
       const consumer = path.join(root, "consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
 
       // Seed origin via localLinked
       git(["clone", bare, localLinked], root);
@@ -776,7 +776,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       git(["push", "-u", "origin", "main"], localLinked);
 
       // Second clone simulates a teammate / GitHub UI PR merge onto origin/main
-      git(["clone", bare, otherClone], root);
+      git(["clone", "-b", "main", bare, otherClone], root);
       git(["config", "user.name", "Dev B"], otherClone);
       git(["config", "user.email", "b@graft.dev"], otherClone);
 
