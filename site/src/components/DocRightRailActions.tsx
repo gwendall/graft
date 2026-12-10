@@ -28,7 +28,7 @@ export function DocRightRailActions({
         href={`https://github.com/gwendall/graft/blob/main/${sourcePath}`}
         target="_blank"
         rel="noreferrer"
-        className="flex items-center gap-2 no-underline transition-colors hover:text-white"
+        className="flex items-center gap-2 no-underline transition-colors hover:text-[var(--ink)]"
       >
         <span className="opacity-60">↗</span>
         <span>Edit on GitHub</span>
@@ -36,7 +36,7 @@ export function DocRightRailActions({
       <button
         type="button"
         onClick={scrollTop}
-        className="flex cursor-pointer items-center gap-2 text-left transition-colors hover:text-white"
+        className="flex cursor-pointer items-center gap-2 text-left transition-colors hover:text-[var(--ink)]"
       >
         <span className="opacity-60">↑</span>
         <span>Scroll to top</span>
@@ -45,7 +45,7 @@ export function DocRightRailActions({
         type="button"
         onClick={copyMd}
         className={`flex cursor-pointer items-center gap-2 text-left transition-colors ${
-          copied ? "text-emerald-300" : "hover:text-white"
+          copied ? "text-[var(--accent-ink)]" : "hover:text-[var(--ink)]"
         }`}
       >
         <span className="opacity-60">{copied ? "✓" : "+"}</span>
@@ -53,13 +53,13 @@ export function DocRightRailActions({
       </button>
       <a
         href={assetPath("/llms.txt")}
-        className="block font-mono text-sm no-underline transition-colors hover:text-white"
+        className="block font-mono text-sm no-underline transition-colors hover:text-[var(--ink)]"
       >
         /llms.txt
       </a>
       <a
         href={assetPath("/skill.md")}
-        className="block font-mono text-sm no-underline transition-colors hover:text-white"
+        className="block font-mono text-sm no-underline transition-colors hover:text-[var(--ink)]"
       >
         /skill.md
       </a>

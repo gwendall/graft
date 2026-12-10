@@ -21,10 +21,10 @@ export function MobileDocsNav({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="surface-panel flex w-full cursor-pointer items-center justify-between rounded-xl px-4 py-3 text-left text-sm font-medium text-white"
+        className="surface-panel flex w-full cursor-pointer items-center justify-between rounded-xl px-4 py-3 text-left text-sm font-medium text-[var(--ink)]"
       >
         <span className="flex items-center gap-2 truncate">
-          <span className="font-mono text-emerald-400">Docs</span>
+          <span className="font-mono text-[var(--accent-ink)]">Docs</span>
           <span className="text-[var(--ink-dim)]">/</span>
           <span className="truncate">{currentTitle}</span>
         </span>
@@ -50,8 +50,8 @@ export function MobileDocsNav({
                         onClick={() => setOpen(false)}
                         className={`block rounded-lg px-3 py-1.5 text-sm no-underline transition-colors ${
                           active
-                            ? "bg-emerald-400/14 font-semibold text-emerald-300"
-                            : "text-[var(--ink-muted)] hover:bg-white/5 hover:text-white"
+                            ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent-ink)]"
+                            : "text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {item.title}

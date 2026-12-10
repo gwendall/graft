@@ -76,7 +76,7 @@ export function DocsSearchTrigger() {
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Search documentation"
-        className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink-muted)] transition-colors hover:border-[var(--hairline-strong)] hover:text-white"
+        className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 text-sm text-[var(--ink-muted)] transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)]"
       >
         <svg className="h-4 w-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <circle cx="11" cy="11" r="7" />
@@ -90,11 +90,11 @@ export function DocsSearchTrigger() {
         mounted &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-20 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-20 backdrop-blur-sm"
             onClick={() => setOpen(false)}
           >
             <div
-              className="panel-enter w-full max-w-xl overflow-hidden rounded-xl border border-[var(--hairline-strong)] bg-[#0e1412] shadow-2xl shadow-black/80"
+              className="panel-enter w-full max-w-xl overflow-hidden rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl shadow-black/25"
               role="dialog"
               aria-modal="true"
               aria-label="Search documentation"
@@ -111,12 +111,12 @@ export function DocsSearchTrigger() {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search docs, CLI, forges, API…"
-                  className="w-full bg-transparent text-base text-white outline-none placeholder:text-[var(--ink-dim)]"
+                  className="w-full bg-transparent text-base text-[var(--ink)] outline-none placeholder:text-[var(--ink-dim)]"
                 />
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="cursor-pointer rounded-lg border border-[var(--hairline)] px-2.5 py-1 font-mono text-sm text-[var(--ink-dim)] hover:text-white"
+                  className="cursor-pointer rounded-lg border border-[var(--hairline)] px-2.5 py-1 font-mono text-sm text-[var(--ink-dim)] hover:text-[var(--ink)]"
                 >
                   Esc
                 </button>
@@ -131,7 +131,7 @@ export function DocsSearchTrigger() {
                           key={term}
                           type="button"
                           onClick={() => setQuery(term)}
-                          className="cursor-pointer rounded-lg border border-[var(--hairline)] bg-white/5 px-2.5 py-1 font-mono text-[var(--ink-muted)] hover:text-white"
+                          className="cursor-pointer rounded-lg border border-[var(--hairline)] bg-[var(--surface-elevated)] px-2.5 py-1 font-mono text-[var(--ink-muted)] hover:text-[var(--ink)]"
                         >
                           {term}
                         </button>
@@ -145,10 +145,10 @@ export function DocsSearchTrigger() {
                         key={item.href}
                         href={assetPath(item.href)}
                         onClick={() => setOpen(false)}
-                        className="flex flex-col rounded-lg px-3.5 py-2.5 no-underline transition-colors hover:bg-white/6"
+                        className="flex flex-col rounded-lg px-3.5 py-2.5 no-underline transition-colors hover:bg-[var(--surface-elevated)]"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-base font-medium text-white">{item.title}</span>
+                          <span className="text-base font-medium text-[var(--ink)]">{item.title}</span>
                           <span className="font-mono text-sm text-[var(--ink-dim)]">{item.section}</span>
                         </div>
                         <span className="mt-0.5 line-clamp-1 text-sm text-[var(--ink-muted)]">
@@ -160,10 +160,10 @@ export function DocsSearchTrigger() {
                         key={item.href}
                         href={item.href}
                         onClick={() => setOpen(false)}
-                        className="flex flex-col rounded-lg px-3.5 py-2.5 no-underline transition-colors hover:bg-white/6"
+                        className="flex flex-col rounded-lg px-3.5 py-2.5 no-underline transition-colors hover:bg-[var(--surface-elevated)]"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-base font-medium text-white">{item.title}</span>
+                          <span className="text-base font-medium text-[var(--ink)]">{item.title}</span>
                           <span className="font-mono text-sm text-[var(--ink-dim)]">{item.section}</span>
                         </div>
                         <span className="mt-0.5 line-clamp-1 text-sm text-[var(--ink-muted)]">
