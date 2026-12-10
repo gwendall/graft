@@ -2,10 +2,11 @@
   "name": "graft-site",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "sync": "node scripts/sync.mjs",
-    "dev": "node scripts/sync.mjs && next dev --port 3130",
-    "build": "node scripts/sync.mjs && next build",
+    "sync": "node scripts/sync.ts",
+    "dev": "node scripts/sync.ts && next dev --port 3130",
+    "build": "node scripts/sync.ts && next build",
     "start": "next start --port 3130"
   },
   "dependencies": {
