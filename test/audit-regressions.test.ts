@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,26 +20,27 @@ import {
   unlinkRepo,
   watchMounts,
   withCacheLock,
-} from "../src/index.mjs";
-import { threeWayMerge } from "../src/git.mjs";
-import { hashCanonicalBuffer } from "../src/provenance.mjs";
+  type WatchEvent,
+} from "../src/index.js";
+import { threeWayMerge } from "../src/git.js";
+import { hashCanonicalBuffer } from "../src/provenance.js";
 
 process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
 
-const BIN_PATH = path.resolve(import.meta.dirname, "..", "bin", "graft.mjs");
+import { GRAFT_BIN as BIN_PATH, REPO_ROOT } from "./_bin.js";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function initGitRepo(dir, branch = "main") {
+function initGitRepo(dir: string, branch = "main"): void {
   fs.mkdirSync(dir, { recursive: true });
   git(["init", "-b", branch], dir);
   git(["config", "user.email", "audit@example.com"], dir);
   git(["config", "user.name", "Audit Test"], dir);
 }
 
-function cli(args, { cwd, env = {} } = {}) {
+function cli(args: string[], { cwd, env = {} }: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
   return spawnSync(process.execPath, [BIN_PATH, ...args], {
     cwd,
     encoding: "utf8",
@@ -315,7 +316,7 @@ describe("blind-audit P1 & P2 regressions", () => {
       );
 
       // Watch --poll deduplicates skipped-dirty warnings across multiple ticks
-      const skipped = [];
+      const skipped: WatchEvent[] = [];
       handle = watchMounts(consumer, {
         mountName: "plain",
         pollIntervalMs: 60,
@@ -442,7 +443,7 @@ describe("blind-audit Round 2 regressions", () => {
 
       addMount(consumer, { name: "ui", repo: "acme/up", local: "../up", from: "pkg", to: "src/ui" });
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(consumer, {
         mountName: "ui",
         pollIntervalMs: 60,
@@ -864,7 +865,7 @@ describe("blind-audit Round 4 regressions & permanent baselines", () => {
       fs.writeFileSync(localHelper, 'export const mine = "PRECIOUS";\n');
 
       // Watch must NOT clobber consumer's untracked helper.ts!
-      const skipped = [];
+      const skipped: Array<string | undefined> = [];
       handle = watchMounts(consumer, {
         mountName: "lib",
         pollIntervalMs: 60,
@@ -1176,8 +1177,8 @@ describe("blind-audit Round 5 security & concurrency regressions", () => {
 
       // Run two concurrent CLI `graft pull` processes on ma and mb simultaneously!
       const { spawn } = await import("node:child_process");
-      const runChild = (mName) =>
-        new Promise((resolve) => {
+      const runChild = (mName: string) =>
+        new Promise<{ code: number | null; stderr: string }>((resolve) => {
           const p = spawn(process.execPath, [BIN_PATH, "pull", mName], {
             cwd: consumer,
             env: { ...process.env, GRAFT_CACHE_DIR: cacheDir },
@@ -1420,7 +1421,7 @@ describe("blind-audit Round 7 watch, case-overlap, links & schema regressions", 
 
       addMount(consumer, { name: "m", repo: "acme/up", local: "../up", from: "pkg", to: "vendor/m" });
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(consumer, {
         mountName: "m",
         pollIntervalMs: 70,
@@ -1540,7 +1541,7 @@ describe("blind-audit Round 8 regressions", () => {
       addMount(consumer, { name: "ui", repo: "acme/up", local: "../up", from: "src", to: "vendor/ui" });
       const origHashA = readManifest(consumer).mounts.ui.files["a.ts"];
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(consumer, {
         mountName: "ui",
         updateManifest: true,
@@ -2153,7 +2154,7 @@ describe("blind-audit Round 11 regressions", () => {
       fs.rmSync(path.join(app, "vendor/m"), { recursive: true, force: true });
       addMount(app, { name: "m", repo: "acme/up", local: "../up", from: "pkg", to: "vendor/m" });
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(app, {
         mountName: "m",
         pollIntervalMs: 60,
@@ -2334,7 +2335,7 @@ describe("blind-audit Round 12 regressions", () => {
       assert.equal(badPoll.status, 1);
 
       // Start watch BEFORE upstream mutations
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(appWatch, {
         mountName: "ui",
         pollIntervalMs: 60,
@@ -2363,7 +2364,7 @@ describe("blind-audit Round 12 regressions", () => {
       const pullDirs = fs.readdirSync(path.join(appPull, "vendor/ui"));
       assert.ok(pullDirs.includes("components"), `Expected components/ in ${pullDirs.join(",")}`);
       assert.ok(!pullDirs.includes("Components"), `Expected Components/ gone from ${pullDirs.join(",")}`);
-      assert.equal(checkMounts(appPull, "ui")[0].state, "in-sync");
+      assert.equal(checkMounts(appPull, { mountName: "ui" })[0].state, "in-sync");
 
       // Wait for watch poll to process C2
       await new Promise((r) => setTimeout(r, 260));
@@ -2508,7 +2509,7 @@ describe("blind-audit Round 13 regressions", () => {
       git(["mv", "src/_tmp", "src/components"], up2);
       git(["commit", "-m", "c2"], up2);
 
-      const ev2 = [];
+      const ev2: WatchEvent[] = [];
       handle = watchMounts(app2, { mountName: "ui", pollIntervalMs: 60, updateManifest: true, onEvent: (ev) => ev2.push(ev) });
       await new Promise((r) => setTimeout(r, 260));
       handle.close();
@@ -2766,7 +2767,7 @@ describe("blind-audit Round 14 regressions", () => {
       // Consumer has an UNTRACKED file `Widget.ts`
       fs.writeFileSync(path.join(app, "vendor/ui/Widget.ts"), "export const consumerOwn = true;\n");
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(app, {
         mountName: "ui",
         pollIntervalMs: 0,
@@ -3134,8 +3135,8 @@ describe("blind-audit Round 15 regressions", () => {
 
       const { spawn } = await import("node:child_process");
       const bareUrl = pathToFileURL(bare).href;
-      const runChild = (args, cwd) =>
-        new Promise((resolve) => {
+      const runChild = (args: string[], cwd: string) =>
+        new Promise<{ code: number | null; stderr: string }>((resolve) => {
           const p = spawn(process.execPath, [BIN_PATH, ...args], {
             cwd,
             env: { ...process.env, GRAFT_CACHE_DIR: cacheDir },
@@ -3189,7 +3190,7 @@ describe("blind-audit Round 16 regressions", () => {
 
       const workerScript = `
         import fs from "node:fs";
-        import { withCacheLock } from ${JSON.stringify(pathToFileURL(path.resolve(import.meta.dirname, "..", "src/git.mjs")).href)};
+        import { withCacheLock } from ${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, "dist/src/git.js")).href)};
         const id = process.argv[2];
         const logPath = process.argv[3];
         withCacheLock("race-test", () => {
@@ -3204,7 +3205,7 @@ describe("blind-audit Round 16 regressions", () => {
 
       const { spawn } = await import("node:child_process");
       const procs = Array.from({ length: 6 }, (_, i) =>
-        new Promise((resolve) => {
+        new Promise<{ code: number | null; stderr: string }>((resolve) => {
           const p = spawn(process.execPath, [workerFile, String(i), logPath], {
             env: { ...process.env, GRAFT_CACHE_DIR: cacheDir },
             stdio: ["ignore", "pipe", "pipe"],
@@ -3663,7 +3664,6 @@ describe("blind-audit Round 17 regressions", () => {
 describe("blind-audit Round 18 regressions", () => {
   it("R18-P0-1, P1-1 & P1-4: empty subdirs block dir case-renames cleanly in pull/push/watch, new files reject mismatched ancestor dirs on APFS, and watchMounts closes started watchers on multi-mount startup failure", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-r18-a-"));
-    let handle = null;
     try {
       const up = path.join(root, "up");
       const app = path.join(root, "app");
@@ -3727,7 +3727,7 @@ describe("blind-audit Round 18 regressions", () => {
       addMount(app, { name: "m2", repo: "acme/up2", local: "../up2", from: "src", to: "vendor/m2" });
       fs.rmSync(path.join(up2, "src"), { recursive: true, force: true });
 
-      const leakedEvents = [];
+      const leakedEvents: WatchEvent[] = [];
       assert.throws(
         () => watchMounts(app, { pollIntervalMs: 40, onEvent: (ev) => leakedEvents.push(ev) }),
         /Source directory does not exist/,
@@ -3740,7 +3740,6 @@ describe("blind-audit Round 18 regressions", () => {
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(leakedEvents.some((e) => e.type === "synced"), false, "mount 1 watcher must be closed when mount 2 fails!");
     } finally {
-      handle?.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

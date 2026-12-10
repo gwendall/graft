@@ -21,14 +21,14 @@ const DEFAULT_EXCLUDES = [
   "**/.DS_Store",
 ];
 
-export function hasGitPathSegment(p) {
+export function hasGitPathSegment(p: string): boolean {
   return String(p)
     .replace(/\\/g, "/")
     .split("/")
     .some((seg) => seg.toLowerCase() === ".git");
 }
 
-export function isLocalRepoPath(repoSpec) {
+export function isLocalRepoPath(repoSpec: unknown): boolean {
   if (typeof repoSpec !== "string") return false;
   const s = repoSpec.trim();
   return (
@@ -44,23 +44,23 @@ export function isLocalRepoPath(repoSpec) {
   );
 }
 
-export function isFileRepoUrl(repoSpec) {
+export function isFileRepoUrl(repoSpec: unknown): boolean {
   return typeof repoSpec === "string" && /^file:\/\//i.test(repoSpec.trim());
 }
 
-export function normalizePosixRel(p) {
+export function normalizePosixRel(p: string): string {
   const norm = path.posix.normalize(String(p).replace(/\\/g, "/")).replace(/\/+$/g, "");
   if (norm === "." || norm === "") return ".";
   return norm.replace(/^\.\//, "");
 }
 
-export function joinSourceRelPath(mountFrom, relPath) {
+export function joinSourceRelPath(mountFrom: string, relPath: string): string {
   const clean = normalizePosixRel(mountFrom);
   if (!clean || clean === ".") return relPath;
   return `${clean}/${relPath}`;
 }
 
-export function pathsOverlap(a, b) {
+export function pathsOverlap(a: string, b: string): boolean {
   const na = normalizePosixRel(a).toLowerCase();
   const nb = normalizePosixRel(b).toLowerCase();
   return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
@@ -70,7 +70,7 @@ export function pathsOverlap(a, b) {
  * Checks whether any ancestor segment between `dstRoot` and `dstPath` is currently a regular file
  * or symlink (happens when upstream replaces a file `foo` with a directory `foo/index.ts`).
  */
-export function findBlockingFileAncestor(dstRoot, dstPath) {
+export function findBlockingFileAncestor(dstRoot: string, dstPath: string): string | null {
   const rootResolved = path.resolve(dstRoot);
   const rootPrefix = rootResolved.endsWith(path.sep) ? rootResolved : `${rootResolved}${path.sep}`;
   let cur = path.dirname(path.resolve(dstPath));
@@ -88,7 +88,7 @@ export function findBlockingFileAncestor(dstRoot, dstPath) {
 
 const RESERVED_CONTROL_FILES = new Set(["graft.json", ".graft.local.json"]);
 
-export function isReservedControlPath(relPath) {
+export function isReservedControlPath(relPath: string): boolean {
   const firstSeg = relPath
     .replace(/\\/g, "/")
     .replace(/^\.\/+/, "")
@@ -102,7 +102,12 @@ export function isReservedControlPath(relPath) {
  * Windows drive letters, any `.git` path segment, and reserved graft control files for `mount.to`).
  * Set `allowRoot: true` only for `mount.from` when sharing an entire upstream repository (`.`).
  */
-export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot = false } = {}) {
+export function assertSafeSubpath(
+  rootDir: string,
+  subPath: string,
+  label = "path",
+  { allowRoot = false }: { allowRoot?: boolean } = {},
+): string {
   if (typeof subPath !== "string" || subPath.trim().length === 0) {
     throw new Error(`Invalid ${label}: must be a non-empty relative path.`);
   }
@@ -139,7 +144,7 @@ export function assertSafeSubpath(rootDir, subPath, label = "path", { allowRoot 
  * Allows `rootDir` itself to live under a symlinked parent (e.g. macOS `/var` -> `/private/var`),
  * while blocking symlink escapes at or inside `mount.to`, `mount.from`, subdirectories, or leaf files.
  */
-export function assertNoSymlinkSegments(rootDir, targetPath, label = "path") {
+export function assertNoSymlinkSegments(rootDir: string, targetPath: string, label = "path"): void {
   const base = path.resolve(rootDir);
   const target = path.resolve(targetPath);
   const rel = path.relative(base, target);
@@ -151,7 +156,7 @@ export function assertNoSymlinkSegments(rootDir, targetPath, label = "path") {
   let cur = base;
   for (const seg of segments) {
     cur = path.join(cur, seg);
-    let st;
+    let st: fs.Stats;
     try {
       st = fs.lstatSync(cur);
     } catch {
@@ -165,16 +170,23 @@ export function assertNoSymlinkSegments(rootDir, targetPath, label = "path") {
   }
 }
 
-const GLOB_CACHE = new Map();
+const GLOB_CACHE = new Map<string, RegExp>();
 const GLOB_CACHE_MAX = 2048;
 const MAX_BRACE_DEPTH = 3;
 const MAX_BRACE_GROUPS = 8;
 const MAX_WILDCARD_BRACE_GROUPS = 1;
 const MAX_WILDCARD_TOKENS = 12;
 
-function findBraceGroup(str, startIdx) {
+interface GlobCompileState {
+  raw: string;
+  wildcards: number;
+  braceGroups: number;
+  wildcardBraceGroups: number;
+}
+
+function findBraceGroup(str: string, startIdx: number): { parts: string[]; endIdx: number } | null {
   let depth = 0;
-  const parts = [];
+  const parts: string[] = [];
   let partStart = startIdx + 1;
   for (let i = startIdx; i < str.length; i++) {
     const ch = str[i];
@@ -194,7 +206,7 @@ function findBraceGroup(str, startIdx) {
   return null;
 }
 
-function compileGlobBody(normalized, state, depth = 0) {
+function compileGlobBody(normalized: string, state: GlobCompileState, depth = 0): string {
   let re = "";
   let i = 0;
   while (i < normalized.length) {
@@ -261,7 +273,7 @@ function compileGlobBody(normalized, state, depth = 0) {
  * Minimal, dependency-free glob matcher supporting `*`, `**`, `?`, and `{a,b}` brace alternation,
  * with strict complexity bounds to prevent catastrophic regex backtracking (ReDoS).
  */
-export function globToRegExp(pattern) {
+export function globToRegExp(pattern: string): RegExp {
   const cached = GLOB_CACHE.get(pattern);
   if (cached) return cached;
   let normalized = pattern.replace(/\\/g, "/");
@@ -278,11 +290,11 @@ export function globToRegExp(pattern) {
   return compiled;
 }
 
-export function isForkedFile(rel, mount) {
+export function isForkedFile(rel: string, mount?: { forked?: string[] } | null): boolean {
   return Array.isArray(mount?.forked) && mount.forked.length > 0 && matchesPatterns(rel, mount.forked);
 }
 
-export function matchesPatterns(relPath, include, exclude) {
+export function matchesPatterns(relPath: string, include?: string[], exclude?: string[]): boolean {
   const norm = relPath.replace(/\\/g, "/");
   const exc = [...DEFAULT_EXCLUDES, ...(exclude ?? [])];
   for (const p of exc) {
@@ -295,11 +307,14 @@ export function matchesPatterns(relPath, include, exclude) {
   return false;
 }
 
-export function walkFilteredFiles(rootDir, { include, exclude } = {}) {
+export function walkFilteredFiles(
+  rootDir: string,
+  { include, exclude }: { include?: string[]; exclude?: string[] } = {},
+): string[] {
   if (!fs.existsSync(rootDir)) return [];
-  const results = [];
+  const results: string[] = [];
 
-  function visit(dir, prefix) {
+  function visit(dir: string, prefix: string): void {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
@@ -322,7 +337,11 @@ export function walkFilteredFiles(rootDir, { include, exclude } = {}) {
   return results;
 }
 
-export function writeFileAtomic(filePath, content, { mode } = {}) {
+export function writeFileAtomic(
+  filePath: string,
+  content: string | Buffer,
+  { mode }: { mode?: number } = {},
+): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.graft-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   fs.writeFileSync(tmpPath, content);
@@ -351,7 +370,7 @@ export function writeFileAtomic(filePath, content, { mode } = {}) {
   }
 }
 
-export function removeEmptyParents(startDir, stopDir) {
+export function removeEmptyParents(startDir: string, stopDir: string): void {
   let cur = path.resolve(startDir);
   const stop = path.resolve(stopDir);
   const stopPrefix = stop.endsWith(path.sep) ? stop : `${stop}${path.sep}`;
@@ -370,11 +389,11 @@ export function removeEmptyParents(startDir, stopDir) {
 /**
  * Case-exact existence check under `rootDir` (even on case-insensitive APFS/NTFS filesystems).
  */
-export function exactPathExists(rootDir, rel) {
+export function exactPathExists(rootDir: string, rel: string): boolean {
   const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
   let cur = path.resolve(rootDir);
   for (const seg of segments) {
-    let entries;
+    let entries: string[];
     try {
       entries = fs.readdirSync(cur);
     } catch {
@@ -390,12 +409,12 @@ export function exactPathExists(rootDir, rel) {
  * Finds an existing on-disk relative path in `rootDir` that matches `rel` case-insensitively
  * with different casing (e.g. `Foo.ts` when `rel` is `foo.ts`).
  */
-export function findCaseInsensitiveMatch(rootDir, rel) {
+export function findCaseInsensitiveMatch(rootDir: string, rel: string): string | null {
   const segments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
   let cur = path.resolve(rootDir);
-  const actualSegs = [];
+  const actualSegs: string[] = [];
   for (const seg of segments) {
-    let entries;
+    let entries: string[];
     try {
       entries = fs.readdirSync(cur);
     } catch {
@@ -421,7 +440,12 @@ export function findCaseInsensitiveMatch(rootDir, rel) {
  * will be blocked because an old-cased parent directory still contains entries outside `vacatingSet`.
  * Returns the blocking relative path (string) or `null` if the directory can be cleanly renamed.
  */
-export function findDirCaseBlocker(rootDir, oldRel, newRel, vacatingSet) {
+export function findDirCaseBlocker(
+  rootDir: string,
+  oldRel: string,
+  newRel: string,
+  vacatingSet: Set<string>,
+): string | null {
   const oldSegs = oldRel.replace(/\\/g, "/").split("/").filter(Boolean);
   const newSegs = newRel.replace(/\\/g, "/").split("/").filter(Boolean);
   const dirLen = Math.min(oldSegs.length, newSegs.length) - 1;
@@ -437,8 +461,8 @@ export function findDirCaseBlocker(rootDir, oldRel, newRel, vacatingSet) {
     if (!fs.existsSync(path.join(rootDir, newDirRel))) continue;
 
     // Walk all entries under oldDirRel (including hidden/untracked/excluded files, empty subdirs, and symlinks)
-    const walkCheck = (dirAbs, prefixRel) => {
-      let entries;
+    const walkCheck = (dirAbs: string, prefixRel: string): string | null => {
+      let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dirAbs, { withFileTypes: true });
       } catch {
@@ -471,7 +495,7 @@ export function findDirCaseBlocker(rootDir, oldRel, newRel, vacatingSet) {
  * on a case-insensitive filesystem (e.g. `Components/` exists when writing `components/new.ts`).
  * Returns the conflicting on-disk directory relative path or `null`.
  */
-export function findMismatchedAncestorDir(rootDir, rel) {
+export function findMismatchedAncestorDir(rootDir: string, rel: string): string | null {
   const segs = rel.replace(/\\/g, "/").split("/").filter(Boolean);
   for (let i = 0; i < segs.length - 1; i++) {
     const dirRel = segs.slice(0, i + 1).join("/");

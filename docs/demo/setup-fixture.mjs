@@ -17,7 +17,7 @@ const UPSTREAM_BARE = path.join(REMOTES, "acme/design-system.git");
 const UPSTREAM_WORK = path.join(DEMO_ROOT, "teammate-design-system");
 const MOBILE_APP = path.join(DEMO_ROOT, "mobile-app");
 const WEB_APP = path.join(DEMO_ROOT, "web-app");
-const GRAFT_BIN = path.resolve(import.meta.dirname, "../../bin/graft.mjs");
+const GRAFT_BIN = path.resolve(import.meta.dirname, "../../dist/bin/graft.js");
 
 function git(args, cwd, extraEnv = {}) {
   return execFileSync("git", args, {

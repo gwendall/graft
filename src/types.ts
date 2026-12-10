@@ -1,5 +1,3 @@
-/// <reference types="node" />
-
 export interface GraftMountConfig {
   repo: string;
   local?: string;
@@ -150,9 +148,18 @@ export interface ReconcileReport {
   verification: ReconcileVerificationResult | null;
 }
 
+export type CheckMountState =
+  | "in-sync"
+  | "behind"
+  | "local-edits"
+  | "diverged"
+  | "conflicted"
+  | "broken"
+  | "source-error";
+
 export interface CheckMountReport {
   name: string;
-  state: "in-sync" | "behind" | "local-edits" | "diverged" | "conflicted" | "broken" | "source-error";
+  state: CheckMountState;
   repo: string;
   from: string;
   to: string;
@@ -250,7 +257,15 @@ export interface DoctorReport {
 }
 
 export interface WatchEvent {
-  type: "watching" | "synced" | "removed" | "skipped-dirty" | "manifest-deferred" | "source-missing" | "source-restored" | "error";
+  type:
+    | "watching"
+    | "synced"
+    | "removed"
+    | "skipped-dirty"
+    | "manifest-deferred"
+    | "source-missing"
+    | "source-restored"
+    | "error";
   mount: string;
   file?: string;
   srcRoot?: string;
@@ -269,103 +284,32 @@ export interface WatchOptions {
   onEvent?: (event: WatchEvent) => void;
 }
 
-export const MANIFEST_FILENAME: "graft.json";
-export const LOCAL_LINKS_FILENAME: ".graft.local.json";
+export type CommentStyle = "line" | "dash" | "block" | "hash" | "html" | "jsx";
 
-export function addMount(cwd: string, opts: AddMountOptions): PullMountResult[];
-export function removeMount(
-  cwd: string,
-  mountName: string,
-  opts?: { deleteFiles?: boolean },
-): { name: string; to: string; deletedFiles: number };
-export function pullMount(cwd: string, mountName?: string | null, opts?: PullMountOptions): PullMountResult[];
-export function pullMount(cwd: string, opts: PullMountOptions): PullMountResult[];
-export function pushMount(cwd: string, mountName?: string | null, opts?: PushMountOptions): PushMountResult[];
-export function pushMount(cwd: string, opts: PushMountOptions): PushMountResult[];
-export function reconcileMounts(cwd: string, mountName?: string | null, opts?: ReconcileOptions): ReconcileReport;
-export function reconcileMounts(cwd: string, opts: ReconcileOptions): ReconcileReport;
-export function checkMounts(
-  cwd: string,
-  opts?: { mountName?: string | null; fetchRemote?: boolean; fromLocal?: boolean; localOverride?: string | null },
-): CheckMountReport[];
-export function doctorMounts(cwd: string, opts?: { fetchRemote?: boolean }): DoctorReport;
-export function watchMounts(cwd: string, opts?: WatchOptions): { close(): void };
+export interface ResolvedSourceRepo {
+  dir: string;
+  isLocalCheckout: boolean;
+  resolvedVia: string;
+  sourceNote?: string | null;
+}
 
-export function linkRepo(
-  repoOrMount: string,
-  localPath: string,
-  opts?: { cwd?: string; projectLocal?: boolean },
-): { scope: "machine" | "project-local"; key: string; path: string; warning?: string | null };
-export function unlinkRepo(
-  repoOrMount: string,
-  opts?: { cwd?: string; projectLocal?: boolean },
-): { scope: "machine" | "project-local"; key: string; removed: boolean };
-export function listLinks(opts?: { cwd?: string }): DoctorReport["links"];
-export function normalizeRepoKey(repoSpec: string): string;
-export function resolveLocalLink(
-  cwd: string,
-  mountName: string,
-  mount: Partial<GraftMountConfig>,
-  opts?: { localOverride?: string | null },
-): { dir: string; via: string } | null;
+export interface ParsedGitRemoteUrl {
+  scheme: string;
+  user: string;
+  host: string;
+  port: string;
+  path: string;
+}
 
-export function readManifest(cwd: string): GraftManifest;
-export function writeManifest(cwd: string, manifest: GraftManifest): void;
-export function findProjectRoot(
-  startDir: string,
-  opts?: { preferGitRoot?: boolean },
-): { root: string; hasManifest: boolean };
-
-export function stampProvenanceHeader(
-  text: string,
-  relPath: string,
-  meta: { repo: string; sourceRelPath: string; commit: string },
-): string;
-export function stripProvenanceHeader(text: string, relPath: string): string;
-export function hasExpectedProvenanceHeader(
-  text: string,
-  relPath: string,
-  meta: { repo: string; sourceRelPath: string },
-): boolean;
-export function inspectCache(opts?: { fast?: boolean }): CacheInspectResult;
-export function cleanCache(opts?: { target?: string | null; pruneLocks?: boolean }): CacheCleanResult;
-export function formatBytes(bytes: number): string;
-export function hashCanonicalBuffer(buf: Buffer, relPath: string, opts?: { stripHeader?: boolean }): string;
-export function hasConflictMarkers(buf: Buffer, relPath?: string): boolean;
-export function commentStyleForFile(relPath: string): "line" | "dash" | "block" | "hash" | "html" | "jsx" | null;
-export function walkFilteredFiles(rootDir: string, opts?: { include?: string[]; exclude?: string[] }): string[];
-export function matchesPatterns(relPath: string, include?: string[], exclude?: string[]): boolean;
-export function globToRegExp(pattern: string): RegExp;
-export function threeWayMerge(
-  baseText: string,
-  oursText: string,
-  theirsText: string,
-  labels?: { ours?: string; base?: string; theirs?: string },
-): { content: string; conflict: boolean };
-export function resolveSourceRepo(
-  cwd: string,
-  mount: Partial<GraftMountConfig>,
-  opts?: {
-    mountName?: string;
-    fetchRemote?: boolean;
-    allowClone?: boolean;
-    fromLocal?: boolean;
-    localOverride?: string | null;
-  },
-): { dir: string; isLocalCheckout: boolean; resolvedVia: string };
-export function expandRepoCandidates(repoSpec: string): string[];
-export function formatPrUrl(remoteUrl: string, branch: string): string | null;
-export function detectDefaultBranch(opts?: { localDir?: string | null; repoSpec?: string | null }): string;
-export function withCacheLock<T>(lockName: string, fn: () => T, opts?: { timeoutMs?: number; staleMs?: number }): T;
-export function withTempWorktree<T>(
-  repoDir: string,
-  opts: { ref?: string; branch?: string | null; sparsePath?: string | null },
-  fn: (worktreeDir: string) => T,
-): T;
-export function readGitTreeSnapshot(
-  repoDir: string,
-  ref: string,
-  mountFrom: string,
-  opts?: { include?: string[]; exclude?: string[]; preload?: "filtered" | "none" },
-): GitTreeSnapshot;
-export function isPartialClone(repoDir: string): boolean;
+export interface SyncUpstreamSource {
+  isGitTree: boolean;
+  commit: string | null;
+  exists: boolean;
+  srcLabel: string;
+  files: string[];
+  readFile(rel: string): Buffer;
+  prefetch(rels: string[]): void;
+  hasExactFile(rel: string): boolean;
+  findCaseInsensitiveFile(rel: string): string | null;
+  getMode(rel: string): number;
+}

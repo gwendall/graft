@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -14,9 +14,10 @@ import {
   stampProvenanceHeader,
   stripProvenanceHeader,
   watchMounts,
-} from "../src/index.mjs";
+  type WatchEvent,
+} from "../src/index.js";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
@@ -246,7 +247,7 @@ describe("graft end-to-end sync engine", () => {
         exclude: ["**/*.test.*"],
       });
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(consumer, {
         mountName: "ui",
         onEvent: (ev) => events.push(ev),

@@ -3,12 +3,38 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { assertSafeSubpath, isFileRepoUrl, isLocalRepoPath, matchesPatterns, normalizePosixRel } from "./files.mjs";
-import { normalizeRepoKey, parseGitRemoteUrl, resolveLocalLink, stripUrlCredentials } from "./links.mjs";
+import { assertSafeSubpath, isFileRepoUrl, isLocalRepoPath, matchesPatterns, normalizePosixRel } from "./files.js";
+import { normalizeRepoKey, parseGitRemoteUrl, resolveLocalLink, stripUrlCredentials } from "./links.js";
+import type { CacheLockInfo, GitTreeSnapshot, GraftMountConfig, ResolvedSourceRepo } from "./types.js";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
-export function runGit(args, cwd, { allowFailure = false, env = undefined } = {}) {
+interface ExecErrorLike {
+  stderr?: Buffer | string;
+  stdout?: Buffer | string;
+  status?: number;
+  code?: string;
+}
+
+export interface RunGitOptions {
+  allowFailure?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface RunGitBufferOptions {
+  input?: Buffer | string;
+  allowFailure?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function runGit(args: string[], cwd: string, opts?: { allowFailure?: false; env?: NodeJS.ProcessEnv }): string;
+export function runGit(args: string[], cwd: string, opts: { allowFailure: true; env?: NodeJS.ProcessEnv }): string | null;
+export function runGit(args: string[], cwd: string, opts: RunGitOptions): string | null;
+export function runGit(
+  args: string[],
+  cwd: string,
+  { allowFailure = false, env = undefined }: RunGitOptions = {},
+): string | null {
   try {
     return execFileSync("git", args, {
       cwd,
@@ -19,12 +45,23 @@ export function runGit(args, cwd, { allowFailure = false, env = undefined } = {}
     }).trim();
   } catch (err) {
     if (allowFailure) return null;
-    const stderr = err?.stderr ? String(err.stderr).trim() : String(err);
+    const e = err as ExecErrorLike;
+    const stderr = e?.stderr ? String(e.stderr).trim() : String(err);
     throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${stderr}`);
   }
 }
 
-export function runGitBuffer(args, cwd, { input = undefined, allowFailure = true, env = undefined } = {}) {
+export function runGitBuffer(
+  args: string[],
+  cwd: string,
+  opts: { input?: Buffer | string; allowFailure: false; env?: NodeJS.ProcessEnv },
+): Buffer;
+export function runGitBuffer(args: string[], cwd: string, opts?: RunGitBufferOptions): Buffer | null;
+export function runGitBuffer(
+  args: string[],
+  cwd: string,
+  { input = undefined, allowFailure = true, env = undefined }: RunGitBufferOptions = {},
+): Buffer | null {
   try {
     return execFileSync("git", args, {
       cwd,
@@ -35,37 +72,38 @@ export function runGitBuffer(args, cwd, { input = undefined, allowFailure = true
     });
   } catch (err) {
     if (allowFailure) return null;
-    const stderr = err?.stderr ? String(err.stderr).trim() : String(err);
+    const e = err as ExecErrorLike;
+    const stderr = e?.stderr ? String(e.stderr).trim() : String(err);
     throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${stderr}`);
   }
 }
 
-export function isPartialClone(repoDir) {
+export function isPartialClone(repoDir: string): boolean {
   if (!repoDir || !fs.existsSync(repoDir)) return false;
   return runGit(["config", "--bool", "remote.origin.promisor"], repoDir, { allowFailure: true }) === "true";
 }
 
-export function getGitVersion() {
+export function getGitVersion(): string | null {
   return runGit(["--version"], os.tmpdir(), { allowFailure: true });
 }
 
-export function getHeadCommit(repoDir) {
+export function getHeadCommit(repoDir: string): string | null {
   return runGit(["rev-parse", "HEAD"], repoDir, { allowFailure: true });
 }
 
-export function getCurrentBranch(repoDir) {
+export function getCurrentBranch(repoDir: string): string | null {
   return runGit(["rev-parse", "--abbrev-ref", "HEAD"], repoDir, { allowFailure: true });
 }
 
-export function hasRemote(repoDir, remoteName = "origin") {
+export function hasRemote(repoDir: string, remoteName = "origin"): boolean {
   return Boolean(runGit(["remote", "get-url", remoteName], repoDir, { allowFailure: true }));
 }
 
-export function getRemoteUrl(repoDir, remoteName = "origin") {
+export function getRemoteUrl(repoDir: string, remoteName = "origin"): string | null {
   return runGit(["remote", "get-url", remoteName], repoDir, { allowFailure: true });
 }
 
-export function detectRepoSlug(repoDir) {
+export function detectRepoSlug(repoDir: string): string | null {
   const url = getRemoteUrl(repoDir, "origin");
   if (!url) return null;
   const parsed = parseGitRemoteUrl(url);
@@ -95,7 +133,10 @@ export function detectRepoSlug(repoDir) {
  * If `targetRepoDir` (e.g. a remote cache clone) has no configured `user.name`/`user.email`,
  * inherits them from `fallbackCwd` (the consumer repo) so per-repo identities and CI runners just work.
  */
-export function resolveCommitAuthorEnv(targetRepoDir, fallbackCwd) {
+export function resolveCommitAuthorEnv(
+  targetRepoDir: string,
+  fallbackCwd?: string,
+): Record<string, string> | undefined {
   const targetName = runGit(["config", "user.name"], targetRepoDir, { allowFailure: true });
   const targetEmail = runGit(["config", "user.email"], targetRepoDir, { allowFailure: true });
   if (targetName && targetEmail) return undefined;
@@ -126,7 +167,10 @@ export function resolveCommitAuthorEnv(targetRepoDir, fallbackCwd) {
 /**
  * Detects the default branch of a local checkout or remote repo (`main`, `master`, `develop`, etc.).
  */
-export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
+export function detectDefaultBranch({
+  localDir = null,
+  repoSpec = null,
+}: { localDir?: string | null; repoSpec?: string | null } = {}): string {
   if (localDir) {
     if (!isGitRepo(localDir)) return "main";
     const cur = getCurrentBranch(localDir);
@@ -170,7 +214,7 @@ export function detectDefaultBranch({ localDir = null, repoSpec = null } = {}) {
 /**
  * Fetches `origin/<branch>` if that branch already exists on remote, returning `"origin/<branch>"` or `null`.
  */
-export function fetchRemoteBranchIfExists(repoDir, branch) {
+export function fetchRemoteBranchIfExists(repoDir: string, branch: string): string | null {
   if (!branch || !hasRemote(repoDir, "origin")) return null;
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
   const filterArgs = isPartialClone(repoDir) ? ["--filter=blob:none"] : [];
@@ -182,7 +226,7 @@ export function fetchRemoteBranchIfExists(repoDir, branch) {
   return resolveRefCommit(repoDir, `origin/${branch}`) ? `origin/${branch}` : null;
 }
 
-export function resolveRefCommit(repoDir, ref) {
+export function resolveRefCommit(repoDir: string, ref: string | null | undefined): string | null {
   if (!ref) return null;
   if (typeof ref !== "string" || ref.startsWith("-")) return null;
   if (ref.startsWith("refs/")) {
@@ -197,12 +241,20 @@ export function resolveRefCommit(repoDir, ref) {
   );
 }
 
-export function isAncestorCommit(repoDir, ancestor, descendant) {
+export function isAncestorCommit(
+  repoDir: string,
+  ancestor: string | null | undefined,
+  descendant: string | null | undefined,
+): boolean {
   if (!ancestor || !descendant || ancestor === descendant) return false;
   return runGit(["merge-base", "--is-ancestor", ancestor, descendant], repoDir, { allowFailure: true }) !== null;
 }
 
-export function getFileAtCommit(repoDir, commit, repoRelPath) {
+export function getFileAtCommit(
+  repoDir: string,
+  commit: string | null | undefined,
+  repoRelPath: string,
+): Buffer | null {
   if (!commit) return null;
   assertSafeGitCommit(commit);
   if (commit === "local") return null;
@@ -210,16 +262,16 @@ export function getFileAtCommit(repoDir, commit, repoRelPath) {
   return runGitBuffer(["show", `${commit}:${norm}`], repoDir);
 }
 
-export function isGitRepo(dir) {
+export function isGitRepo(dir: string | null | undefined): boolean {
   return Boolean(dir && fs.existsSync(dir) && runGit(["rev-parse", "--git-dir"], dir, { allowFailure: true }));
 }
 
-export function isBareGitRepo(dir) {
+export function isBareGitRepo(dir: string | null | undefined): boolean {
   if (!dir || !fs.existsSync(dir)) return false;
   return runGit(["rev-parse", "--is-bare-repository"], dir, { allowFailure: true }) === "true";
 }
 
-export function getRepoDirtyFiles(repoDir, subPath) {
+export function getRepoDirtyFiles(repoDir: string, subPath?: string): string[] {
   if (isBareGitRepo(repoDir)) return [];
   const args = ["-c", "core.quotepath=false", "status", "--porcelain"];
   if (subPath) args.push("--", subPath);
@@ -232,10 +284,10 @@ export function getRepoDirtyFiles(repoDir, subPath) {
  * Returns the subset of `repoPaths` (repo-relative POSIX paths) that are ignored by `.gitignore`
  * (already-tracked paths in the Git index are automatically excluded by `git check-ignore`).
  */
-export function findIgnoredRepoPaths(repoDir, repoPaths) {
+export function findIgnoredRepoPaths(repoDir: string, repoPaths: string[]): string[] {
   const unique = [...new Set(repoPaths.filter(Boolean))];
   if (unique.length === 0) return [];
-  const ignored = [];
+  const ignored: string[] = [];
   const CHUNK = 100;
   for (let i = 0; i < unique.length; i += CHUNK) {
     const chunk = unique.slice(i, i + CHUNK);
@@ -251,7 +303,7 @@ export function findIgnoredRepoPaths(repoDir, repoPaths) {
   return ignored;
 }
 
-export function isCommitSha(ref) {
+export function isCommitSha(ref: unknown): boolean {
   return typeof ref === "string" && /^[0-9a-f]{40}$/i.test(ref.trim());
 }
 
@@ -259,7 +311,7 @@ export function isCommitSha(ref) {
  * Validates that a commit value from `graft.json` is either `"local"` or a 40-char hex SHA
  * (blocks Git option injection such as `--upload-pack=...`).
  */
-export function assertSafeGitCommit(commit) {
+export function assertSafeGitCommit(commit: unknown): void {
   if (commit === null || commit === undefined) return;
   if (typeof commit !== "string" || (commit !== "local" && !/^[0-9a-f]{7,40}$/i.test(commit))) {
     throw new Error(`Unsafe Git commit "${String(commit)}": must be a hexadecimal commit SHA or "local".`);
@@ -269,7 +321,7 @@ export function assertSafeGitCommit(commit) {
 /**
  * Validates that a Git ref (branch, tag, SHA, or `refs/...`) cannot inject CLI options into Git.
  */
-export function assertSafeGitRef(ref) {
+export function assertSafeGitRef(ref: unknown): asserts ref is string {
   if (typeof ref !== "string" || ref.trim().length === 0) {
     throw new Error("Invalid Git ref: must be a non-empty string.");
   }
@@ -281,7 +333,7 @@ export function assertSafeGitRef(ref) {
 /**
  * Validates a repository URL or shorthand slug against Git option injection and unsafe URL schemes.
  */
-export function assertSafeRepoSpec(repoSpec) {
+export function assertSafeRepoSpec(repoSpec: unknown): asserts repoSpec is string {
   if (typeof repoSpec !== "string" || repoSpec.trim().length === 0) {
     throw new Error("Invalid repo specifier: must be a non-empty string.");
   }
@@ -306,7 +358,7 @@ export function assertSafeRepoSpec(repoSpec) {
  * Validates a Git branch name up front so leading `-` (option injection) or malformed refs
  * produce a clear error instead of raw `git branch` usage text.
  */
-export function assertValidBranchName(branch) {
+export function assertValidBranchName(branch: unknown): asserts branch is string {
   if (typeof branch !== "string" || branch.trim().length === 0) {
     throw new Error("Invalid branch name: must be a non-empty string.");
   }
@@ -324,23 +376,23 @@ export function assertValidBranchName(branch) {
   }
 }
 
-export function getCacheRoot() {
+export function getCacheRoot(): string {
   return process.env.GRAFT_CACHE_DIR || path.join(os.homedir(), ".cache", "graft");
 }
 
-function sleepSync(ms) {
+function sleepSync(ms: number): void {
   const arr = new Int32Array(new SharedArrayBuffer(4));
   Atomics.wait(arr, 0, 0, ms);
 }
 
-function isPidAlive(pid) {
+function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
     // EPERM means process exists under another user; ESRCH means definitely dead
-    return err?.code === "EPERM";
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
   }
 }
 
@@ -348,8 +400,8 @@ function isPidAlive(pid) {
  * Inspects a cache lock directory without mutating it.
  * Never marks a lock stale while its owner PID is still alive.
  */
-export function inspectLockPath(lockPath, { staleMs = 120_000 } = {}) {
-  let stat;
+export function inspectLockPath(lockPath: string, { staleMs = 120_000 }: { staleMs?: number } = {}): CacheLockInfo | null {
+  let stat: fs.Stats;
   try {
     stat = fs.lstatSync(lockPath);
   } catch {
@@ -357,7 +409,7 @@ export function inspectLockPath(lockPath, { staleMs = 120_000 } = {}) {
   }
   const ageMs = Math.max(0, Date.now() - stat.mtimeMs);
   const pidPath = path.join(lockPath, "pid");
-  let pid = null;
+  let pid: number | null = null;
   let alive = false;
   try {
     if (fs.existsSync(pidPath)) {
@@ -389,7 +441,7 @@ export function inspectLockPath(lockPath, { staleMs = 120_000 } = {}) {
  * Atomically reclaims a dead/stale lock directory using the same `.reclaim` guard
  * and rename-before-delete protocol as `withCacheLock`, preventing TOCTOU deletion of live locks.
  */
-export function reclaimStaleLock(lockPath, { staleMs = 120_000 } = {}) {
+export function reclaimStaleLock(lockPath: string, { staleMs = 120_000 }: { staleMs?: number } = {}): boolean {
   const initial = inspectLockPath(lockPath, { staleMs });
   if (!initial || !initial.stale) return false;
 
@@ -437,9 +489,13 @@ export function reclaimStaleLock(lockPath, { staleMs = 120_000 } = {}) {
  * the shared Git cache (`~/.cache/graft/repos/<key>`).
  * Automatically reclaims dead-PID locks immediately instead of hanging until timeout.
  */
-const activeProcessLocks = new Map();
+const activeProcessLocks = new Map<string, number>();
 
-export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_000 } = {}) {
+export function withCacheLock<T>(
+  lockName: string,
+  fn: () => T,
+  { timeoutMs = 30_000, staleMs = 120_000 }: { timeoutMs?: number; staleMs?: number } = {},
+): T {
   const locksDir = path.join(getCacheRoot(), "locks");
   fs.mkdirSync(locksDir, { recursive: true });
   const lockPath = path.join(locksDir, `${lockName}.lock`);
@@ -466,7 +522,7 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
       acquired = true;
       break;
     } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
       try {
         if (reclaimStaleLock(lockPath, { staleMs })) {
           continue;
@@ -507,10 +563,10 @@ export function withCacheLock(lockName, fn, { timeoutMs = 30_000, staleMs = 120_
 /**
  * Acquires a deterministic, sorted set of cache locks (deadlock-free) around `fn`.
  */
-export function withCacheLocks(lockNames, fn) {
-  const unique = [...new Set((lockNames ?? []).filter(Boolean))].sort();
+export function withCacheLocks<T>(lockNames: Array<string | null | undefined>, fn: () => T): T {
+  const unique = [...new Set((lockNames ?? []).filter((x): x is string => Boolean(x)))].sort();
   if (unique.length === 0) return fn();
-  const runAt = (idx) => {
+  const runAt = (idx: number): T => {
     if (idx >= unique.length) return fn();
     return withCacheLock(unique[idx], () => runAt(idx + 1));
   };
@@ -520,7 +576,11 @@ export function withCacheLocks(lockNames, fn) {
 /**
  * Computes the shared cache lock key for a mount if it resolves to the remote cache (or null for local checkouts).
  */
-export function getSourceCacheLockKey(cwd, mount, { mountName = "", localOverride = null } = {}) {
+export function getSourceCacheLockKey(
+  cwd: string,
+  mount: Partial<GraftMountConfig>,
+  { mountName = "", localOverride = null }: { mountName?: string; localOverride?: string | null } = {},
+): string | null {
   const localHit = resolveLocalLink(cwd, mountName, mount, { localOverride });
   if (localHit) return null;
   const repoSpec = mount?.repo;
@@ -539,7 +599,7 @@ const SCP_SSH_SPEC_RE = /^[a-zA-Z0-9._-]+@[^:/\s]+:.+/;
  * Expands a repo specifier into ordered clone URL candidates supporting HTTPS <-> SSH fallback
  * across GitHub, GitLab, Bitbucket, Codeberg, SourceHut, Azure DevOps, AWS CodeCommit, and any self-hosted Git URL.
  */
-export function expandRepoCandidates(repoSpec) {
+export function expandRepoCandidates(repoSpec: string): string[] {
   if (!repoSpec || typeof repoSpec !== "string") return [];
   assertSafeRepoSpec(repoSpec);
   const s = repoSpec.trim();
@@ -586,7 +646,7 @@ export function expandRepoCandidates(repoSpec) {
   return preferSsh ? [sshUrl, httpsUrl] : [httpsUrl, sshUrl];
 }
 
-export function formatPrUrl(remoteUrl, branch) {
+export function formatPrUrl(remoteUrl: string | null | undefined, branch: string | null | undefined): string | null {
   if (!remoteUrl || !branch) return null;
   const parsed = parseGitRemoteUrl(remoteUrl);
   if (!parsed) return null;
@@ -640,7 +700,11 @@ export function formatPrUrl(remoteUrl, branch) {
   return null;
 }
 
-function runGitWithStderr(args, cwd, env) {
+function runGitWithStderr(
+  args: string[],
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): { ok: boolean; stdout: string; stderr: string } {
   try {
     const stdout = execFileSync("git", args, {
       cwd,
@@ -651,21 +715,27 @@ function runGitWithStderr(args, cwd, env) {
     }).trim();
     return { ok: true, stdout, stderr: "" };
   } catch (err) {
-    return { ok: false, stdout: "", stderr: err?.stderr ? String(err.stderr).trim() : String(err) };
+    const e = err as ExecErrorLike;
+    return { ok: false, stdout: "", stderr: e?.stderr ? String(e.stderr).trim() : String(err) };
   }
 }
 
-function isFilterUnsupportedError(stderr) {
+function isFilterUnsupportedError(stderr: string): boolean {
   return /unknown option.*filter|filtering not recognized|filter.*not supported|invalid filter|promisor/i.test(stderr);
 }
 
-function isTransportOrAuthError(stderr) {
+function isTransportOrAuthError(stderr: string): boolean {
   return /authentication failed|permission denied|could not read username|repository not found|could not resolve host|connection refused|unable to access|does not appear to be a git repository/i.test(
     stderr,
   );
 }
 
-function fetchWithOptionalBlobFilter(cacheDir, fetchArgs, gitEnv, { useFilter = true, allowFallback = true } = {}) {
+function fetchWithOptionalBlobFilter(
+  cacheDir: string,
+  fetchArgs: string[],
+  gitEnv: NodeJS.ProcessEnv,
+  { useFilter = true, allowFallback = true }: { useFilter?: boolean; allowFallback?: boolean } = {},
+): { ok: boolean; transportError: boolean; stderr: string } {
   if (useFilter) {
     const res = runGitWithStderr(["fetch", "--filter=blob:none", ...fetchArgs], cacheDir, gitEnv);
     if (res.ok) return { ok: true, transportError: false, stderr: "" };
@@ -683,7 +753,7 @@ function fetchWithOptionalBlobFilter(cacheDir, fetchArgs, gitEnv, { useFilter = 
   return { ok: plain.ok, transportError: !plain.ok && isTransportOrAuthError(plain.stderr), stderr: plain.stderr };
 }
 
-function updateDetachedBareHead(cacheDir, targetRef, gitEnv) {
+function updateDetachedBareHead(cacheDir: string, targetRef: string, gitEnv: NodeJS.ProcessEnv): string {
   const commit = runGit(["rev-parse", "--verify", `${targetRef}^{commit}`], cacheDir, {
     allowFailure: true,
     env: gitEnv,
@@ -695,7 +765,7 @@ function updateDetachedBareHead(cacheDir, targetRef, gitEnv) {
   return commit;
 }
 
-function detectRemoteDefaultBranchFromOrigin(cacheDir, gitEnv) {
+function detectRemoteDefaultBranchFromOrigin(cacheDir: string, gitEnv: NodeJS.ProcessEnv): string | null {
   const out = runGit(["ls-remote", "--symref", "origin", "HEAD"], cacheDir, {
     allowFailure: true,
     env: gitEnv,
@@ -705,9 +775,9 @@ function detectRemoteDefaultBranchFromOrigin(cacheDir, gitEnv) {
   return match ? match[1] : null;
 }
 
-function cloneRefIntoCache(candidates, ref, cacheDir) {
+function cloneRefIntoCache(candidates: string[], ref: string, cacheDir: string): void {
   assertSafeGitRef(ref);
-  let lastErr = null;
+  let lastErr: unknown = null;
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
   fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
 
@@ -803,14 +873,14 @@ function cloneRefIntoCache(candidates, ref, cacheDir) {
   throw lastErr || new Error(`Failed to clone ${candidates.join(" or ")} at ref ${ref}`);
 }
 
-function fetchRefInCache(cacheDir, ref) {
+function fetchRefInCache(cacheDir: string, ref: string): void {
   assertSafeGitRef(ref);
   const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
   const isBare = isBareGitRepo(cacheDir);
   const useFilter = isPartialClone(cacheDir);
   // Once a cache is already a partial clone, NEVER silently drop `--filter=blob:none` on retry!
   const fetchOpts = { useFilter, allowFallback: !useFilter };
-  const applyTarget = (targetRef) => {
+  const applyTarget = (targetRef: string): void => {
     if (isBare) {
       updateDetachedBareHead(cacheDir, targetRef, gitEnv);
     } else {
@@ -893,7 +963,7 @@ function fetchRefInCache(cacheDir, ref) {
  * Ensures `commit` is available in `repoDir`'s Git object database so 3-way merge
  * always finds the true common ancestor even when a shallow cache is >20 commits behind.
  */
-export function ensureCommitAvailable(repoDir, commit) {
+export function ensureCommitAvailable(repoDir: string, commit: string | null | undefined): boolean {
   if (!commit || commit === "local") return false;
   assertSafeGitCommit(commit);
   if (resolveRefCommit(repoDir, commit)) return true;
@@ -920,7 +990,7 @@ export function ensureCommitAvailable(repoDir, commit) {
  * Batch-prefetches any missing blobs on a `--filter=blob:none` partial clone in a single network
  * round-trip (zero network calls when all requested blobs are already present locally).
  */
-export function prefetchMissingBlobs(repoDir, oids) {
+export function prefetchMissingBlobs(repoDir: string, oids: string[]): void {
   if (!oids || oids.length === 0 || !isPartialClone(repoDir)) return;
   const unique = [...new Set(oids.filter(Boolean))];
   if (unique.length === 0) return;
@@ -932,7 +1002,7 @@ export function prefetchMissingBlobs(repoDir, oids) {
   );
   if (!revBuf) return;
 
-  const missing = [];
+  const missing: string[] = [];
   for (const line of revBuf.toString("utf8").split(/\r?\n/)) {
     if (line.startsWith("?")) {
       const oid = line.slice(1).trim().split(/\s+/)[0];
@@ -954,8 +1024,12 @@ export function prefetchMissingBlobs(repoDir, oids) {
  * Preserves exact binary bytes, avoids `ENOBUFS` on mounts with large binary assets, and
  * handles partial clones with a single promisor prefetch.
  */
-export function readGitBlobsBatch(repoDir, oids, sizeByOid = null) {
-  const result = new Map();
+export function readGitBlobsBatch(
+  repoDir: string,
+  oids: string[],
+  sizeByOid: Map<string, number> | null = null,
+): Map<string, Buffer> {
+  const result = new Map<string, Buffer>();
   const unique = [...new Set((oids ?? []).filter(Boolean))];
   if (unique.length === 0) return result;
 
@@ -964,8 +1038,8 @@ export function readGitBlobsBatch(repoDir, oids, sizeByOid = null) {
   // Partition into chunks capped at <=200 OIDs AND <=32 MiB estimated payload so stdout never hits GIT_MAX_BUFFER
   const MAX_CHUNK_ITEMS = 200;
   const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
-  const chunks = [];
-  let current = [];
+  const chunks: string[][] = [];
+  let current: string[] = [];
   let currentBytes = 0;
   for (const oid of unique) {
     const est = (sizeByOid?.get(oid) ?? 0) + 128;
@@ -1012,9 +1086,17 @@ export function readGitBlobsBatch(repoDir, oids, sizeByOid = null) {
   return result;
 }
 
-function parseLsTreeEntries(buf, { withSize = false } = {}) {
+interface LsTreeEntry {
+  mode: string;
+  type: string;
+  oid: string;
+  size: number;
+  path: string;
+}
+
+function parseLsTreeEntries(buf: Buffer | null, { withSize = false }: { withSize?: boolean } = {}): LsTreeEntry[] {
   if (!buf || buf.length === 0) return [];
-  const entries = [];
+  const entries: LsTreeEntry[] = [];
   let start = 0;
   while (start < buf.length) {
     const nul = buf.indexOf(0, start);
@@ -1047,15 +1129,20 @@ function parseLsTreeEntries(buf, { withSize = false } = {}) {
  * Validates that no path segment of `subPath` inside Git commit `commit` is a symbolic link (`120000`).
  * Returns the final entry (`{ mode, type, oid, path }`) if `subPath` exists in `commit`, or `null`.
  */
-export function inspectGitTreePath(repoDir, commit, subPath, label = "mount.from") {
+export function inspectGitTreePath(
+  repoDir: string,
+  commit: string,
+  subPath: string,
+  label = "mount.from",
+): LsTreeEntry | null {
   const clean = normalizePosixRel(subPath);
   if (clean === ".") {
     const treeOid = runGit(["rev-parse", "--verify", `${commit}^{tree}`], repoDir, { allowFailure: true });
-    return treeOid ? { mode: "040000", type: "tree", oid: treeOid, path: "." } : null;
+    return treeOid ? { mode: "040000", type: "tree", oid: treeOid, size: 0, path: "." } : null;
   }
   const segs = clean.split("/").filter(Boolean);
   let prefix = "";
-  let lastEntry = null;
+  let lastEntry: LsTreeEntry | null = null;
   for (const seg of segs) {
     prefix = prefix ? `${prefix}/${seg}` : seg;
     const raw = runGitBuffer(["ls-tree", "-z", commit, "--", prefix], repoDir, { allowFailure: true });
@@ -1076,7 +1163,16 @@ export function inspectGitTreePath(repoDir, commit, subPath, label = "mount.from
  * Reads a mount's source tree directly from a Git commit object without creating any worktree on disk.
  * Runs in milliseconds even on multi-gigabyte monorepos and supports `--filter=blob:none` partial clones.
  */
-export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude, preload = "filtered" } = {}) {
+export function readGitTreeSnapshot(
+  repoDir: string,
+  ref: string,
+  mountFrom: string,
+  {
+    include,
+    exclude,
+    preload = "filtered",
+  }: { include?: string[]; exclude?: string[]; preload?: "filtered" | "none" } = {},
+): GitTreeSnapshot {
   assertSafeSubpath(repoDir, mountFrom, "mount.from", { allowRoot: true });
   if (ref !== "HEAD") assertSafeGitRef(ref);
   const commit = resolveRefCommit(repoDir, ref);
@@ -1120,15 +1216,15 @@ export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude,
   const entries = parseLsTreeEntries(rawTree, { withSize: true });
   const stripPrefix = cleanFrom === "." ? "" : `${cleanFrom}/`;
 
-  const allEntries = new Map(); // rel -> { oid, mode, size }
-  const sizeByOid = new Map();
-  const lowerIndex = new Map(); // rel.toLowerCase() -> string[]
-  const filteredFiles = [];
+  const allEntries = new Map<string, { oid: string; mode: number; size: number }>(); // rel -> { oid, mode, size }
+  const sizeByOid = new Map<string, number>();
+  const lowerIndex = new Map<string, string[]>(); // rel.toLowerCase() -> string[]
+  const filteredFiles: string[] = [];
 
   for (const entry of entries) {
     // Skip submodules (`160000 commit`) and symlinks (`120000 blob`), matching `walkFilteredFiles`
     if (entry.type !== "blob" || entry.mode === "120000") continue;
-    let rel;
+    let rel: string;
     if (!stripPrefix) {
       rel = entry.path;
     } else if (entry.path.startsWith(stripPrefix)) {
@@ -1155,9 +1251,9 @@ export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude,
 
   filteredFiles.sort((a, b) => a.localeCompare(b));
 
-  const blobCache = new Map();
-  const prefetch = (rels) => {
-    const neededOids = [];
+  const blobCache = new Map<string, Buffer>();
+  const prefetch = (rels: string[]): void => {
+    const neededOids: string[] = [];
     for (const rel of rels) {
       const meta = allEntries.get(rel);
       if (meta && !blobCache.has(meta.oid)) {
@@ -1181,7 +1277,7 @@ export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude,
     isGitTree: true,
     files: filteredFiles,
     prefetch,
-    readFile(rel) {
+    readFile(rel: string): Buffer {
       const meta = allEntries.get(rel);
       if (!meta) {
         throw new Error(`File "${rel}" not found in Git tree ${commit}:${cleanFrom}.`);
@@ -1189,15 +1285,15 @@ export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude,
       if (!blobCache.has(meta.oid)) {
         prefetch([rel]);
       }
-      return blobCache.get(meta.oid);
+      return blobCache.get(meta.oid)!;
     },
-    getMode(rel) {
+    getMode(rel: string): number {
       return allEntries.get(rel)?.mode ?? 0o100644;
     },
-    hasExactFile(rel) {
+    hasExactFile(rel: string): boolean {
       return allEntries.has(rel);
     },
-    findCaseInsensitiveFile(rel) {
+    findCaseInsensitiveFile(rel: string): string | null {
       const bucket = lowerIndex.get(rel.toLowerCase());
       if (!bucket) return null;
       return bucket.find((candidate) => candidate !== rel) ?? null;
@@ -1209,7 +1305,7 @@ export function readGitTreeSnapshot(repoDir, ref, mountFrom, { include, exclude,
  * Per-consumer-repo lock so concurrent `graft pull`/`push`/`add`/`remove` calls on different mounts
  * in the same repository never clobber each other's `graft.json` updates.
  */
-export function withRepoLock(cwd, fn) {
+export function withRepoLock<T>(cwd: string, fn: () => T): T {
   let realCwd = path.resolve(cwd);
   try {
     realCwd = fs.realpathSync(realCwd);
@@ -1227,10 +1323,18 @@ export function withRepoLock(cwd, fn) {
  * `.gitignore`/`.gitattributes` files while keeping the full Git index populated via `read-tree`
  * so commits preserve every untouched file in the repository at 100x speed on large monorepos.
  */
-export function withTempWorktree(repoDir, { ref = "HEAD", branch = null, sparsePath = null }, fn) {
+export function withTempWorktree<T>(
+  repoDir: string,
+  {
+    ref = "HEAD",
+    branch = null,
+    sparsePath = null,
+  }: { ref?: string; branch?: string | null; sparsePath?: string | null },
+  fn: (worktreeDir: string) => T,
+): T {
   const cleanSparse = sparsePath ? normalizePosixRel(sparsePath) : null;
   const useSparse = Boolean(cleanSparse && cleanSparse !== ".");
-  if (useSparse) {
+  if (useSparse && cleanSparse) {
     const resolvedRef = resolveRefCommit(repoDir, ref);
     if (resolvedRef) {
       inspectGitTreePath(repoDir, resolvedRef, cleanSparse, "mount.from");
@@ -1244,7 +1348,7 @@ export function withTempWorktree(repoDir, { ref = "HEAD", branch = null, sparseP
     : ["worktree", "add", "--force", ...(useSparse ? ["--no-checkout"] : []), "--detach", wtDir, ref];
   try {
     runGit(args, repoDir);
-    if (useSparse) {
+    if (useSparse && cleanSparse) {
       // Populate full index from HEAD without modifying main repo `.git/config`, then materialize ONLY
       // ancestor ignore/attribute files + `cleanSparse` on disk so commits preserve the entire repo tree!
       runGit(["read-tree", "HEAD"], wtDir);
@@ -1257,7 +1361,7 @@ export function withTempWorktree(repoDir, { ref = "HEAD", branch = null, sparseP
       }
       candidates.push(cleanSparse);
 
-      const existing = [];
+      const existing: string[] = [];
       for (const p of candidates) {
         const hit = runGitBuffer(["ls-tree", "-z", "HEAD", "--", p], wtDir, { allowFailure: true });
         const entries = parseLsTreeEntries(hit);
@@ -1285,7 +1389,7 @@ export function withTempWorktree(repoDir, { ref = "HEAD", branch = null, sparseP
   }
 }
 
-function isCacheRepoPresent(cacheDir) {
+function isCacheRepoPresent(cacheDir: string): boolean {
   const looksLikeRepo =
     fs.existsSync(path.join(cacheDir, ".git")) ||
     (fs.existsSync(path.join(cacheDir, "HEAD")) && fs.existsSync(path.join(cacheDir, "objects")));
@@ -1298,7 +1402,7 @@ function isCacheRepoPresent(cacheDir) {
  * `refs/remotes/origin/<branch>` under a per-repo lock without ever touching HEAD, local branches,
  * or uncommitted WIP). Gracefully returns false when offline or when no `origin` remote exists.
  */
-export function fetchLinkedCheckoutRef(repoDir, ref) {
+export function fetchLinkedCheckoutRef(repoDir: string, ref: string): boolean {
   if (!repoDir || !ref || !isGitRepo(repoDir) || !hasRemote(repoDir, "origin")) return false;
   assertSafeGitRef(ref);
   // Immutable 40-char SHAs already present locally need zero network traffic
@@ -1342,10 +1446,22 @@ export function fetchLinkedCheckoutRef(repoDir, ref) {
  * 3. Process-locked bare blobless remote Git cache (`~/.cache/graft/repos/<hash>`) with HTTPS/SSH fallback and branch/tag/SHA support.
  */
 export function resolveSourceRepo(
-  cwd,
-  mount,
-  { mountName = "", fetchRemote = false, allowClone = fetchRemote, fromLocal = false, localOverride = null } = {},
-) {
+  cwd: string,
+  mount: Partial<GraftMountConfig>,
+  {
+    mountName = "",
+    fetchRemote = false,
+    allowClone = fetchRemote,
+    fromLocal = false,
+    localOverride = null,
+  }: {
+    mountName?: string;
+    fetchRemote?: boolean;
+    allowClone?: boolean;
+    fromLocal?: boolean;
+    localOverride?: string | null;
+  } = {},
+): ResolvedSourceRepo {
   const localHit = resolveLocalLink(cwd, mountName, mount, { localOverride });
   if (localHit) {
     if (fetchRemote && !fromLocal) {
@@ -1408,7 +1524,8 @@ export function resolveSourceRepo(
           try {
             fs.renameSync(cacheDir, backupDir);
           } catch (renameErr) {
-            if (renameErr?.code === "EPERM" || renameErr?.code === "EBUSY" || renameErr?.code === "EACCES") {
+            const code = (renameErr as NodeJS.ErrnoException)?.code;
+            if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
               // On Windows when AV/Explorer holds a handle in the legacy working tree, keep operating cleanly
               try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
               fetchRefInCache(cacheDir, ref);
@@ -1443,7 +1560,7 @@ export function resolveSourceRepo(
   return { dir: cacheDir, isLocalCheckout: false, resolvedVia: "remote-cache" };
 }
 
-function usesCrlf(text) {
+function usesCrlf(text: string): boolean {
   const crlf = text.indexOf("\r\n");
   if (crlf === -1) return false;
   const lf = text.indexOf("\n");
@@ -1454,9 +1571,14 @@ function usesCrlf(text) {
  * Runs a real 3-way merge using `git merge-file -p` between base, local (ours), and upstream (theirs).
  * Normalizes EOLs cleanly for Git and restores CRLF when the local/upstream file uses CRLF.
  */
-export function threeWayMerge(baseText, oursText, theirsText, labels = {}) {
+export function threeWayMerge(
+  baseText: string,
+  oursText: string,
+  theirsText: string,
+  labels: { ours?: string; base?: string; theirs?: string } = {},
+): { content: string; conflict: boolean } {
   const preferCrlf = usesCrlf(oursText) || (!oursText.includes("\n") && usesCrlf(theirsText));
-  const restoreEol = (s) => (preferCrlf ? s.replace(/\r?\n/g, "\r\n") : s);
+  const restoreEol = (s: string): string => (preferCrlf ? s.replace(/\r?\n/g, "\r\n") : s);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "graft-merge-"));
   const basePath = path.join(tmpDir, "base");
   const oursPath = path.join(tmpDir, "ours");
@@ -1482,8 +1604,9 @@ export function threeWayMerge(baseText, oursText, theirsText, labels = {}) {
       );
       return { content: restoreEol(merged), conflict: false };
     } catch (err) {
-      if (typeof err?.status === "number" && err.status >= 1 && err.status <= 127 && err.stdout !== undefined) {
-        return { content: restoreEol(String(err.stdout)), conflict: true };
+      const e = err as ExecErrorLike;
+      if (typeof e?.status === "number" && e.status >= 1 && e.status <= 127 && e.stdout !== undefined) {
+        return { content: restoreEol(String(e.stdout)), conflict: true };
       }
       throw err;
     }

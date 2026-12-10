@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -21,17 +21,18 @@ import {
   stripProvenanceHeader,
   unlinkRepo,
   watchMounts,
-} from "../src/index.mjs";
+  type WatchEvent,
+} from "../src/index.js";
 
 process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
 
-const BIN_PATH = path.resolve(import.meta.dirname, "..", "bin", "graft.mjs");
+import { GRAFT_BIN as BIN_PATH } from "./_bin.js";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function initGitRepo(dir) {
+function initGitRepo(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   git(["init", "-b", "main"], dir);
   git(["config", "user.email", "scenario@example.com"], dir);
@@ -374,7 +375,7 @@ describe("graft v0.2 concurrency, overlap guards, polling watch, remove & doctor
 
       const runs = consumers.map(
         (dir) =>
-          new Promise((resolve) => {
+          new Promise<{ code: number | null; stderr: string; dir: string }>((resolve) => {
             const child = spawn(process.execPath, [BIN_PATH, "pull", "--cwd", dir], {
               env: { ...process.env, GRAFT_CACHE_DIR: cacheDir },
               stdio: ["ignore", "pipe", "pipe"],
@@ -437,7 +438,7 @@ describe("graft v0.2 concurrency, overlap guards, polling watch, remove & doctor
 
       // Polling watch mirrors edits & keeps graft.json untouched!
       const manifestBefore = fs.readFileSync(path.join(consumer, "graft.json"), "utf8");
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(consumer, {
         mountName: "ui",
         pollIntervalMs: 80,

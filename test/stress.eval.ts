@@ -1,16 +1,16 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { addMount, checkMounts, pullMount, pushMount } from "../src/index.mjs";
+import { addMount, checkMounts, pullMount, pushMount } from "../src/index.js";
 
 const FILE_COUNT = 1000;
 const FOLDER_COUNT = 50;
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 

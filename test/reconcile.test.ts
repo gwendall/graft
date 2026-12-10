@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -6,13 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
-import { addMount, pullMount, pushMount, reconcileMounts, checkMounts } from "../src/index.mjs";
+import { addMount, pullMount, pushMount, reconcileMounts, checkMounts } from "../src/index.js";
 
 process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
 
-const BIN = path.resolve(import.meta.dirname, "../bin/graft.mjs");
+import { GRAFT_BIN as BIN } from "./_bin.js";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -20,7 +20,7 @@ function git(args, cwd) {
   }).trim();
 }
 
-function initGitRepo(dir, { bare = false } = {}) {
+function initGitRepo(dir: string, { bare = false }: { bare?: boolean } = {}): void {
   fs.mkdirSync(dir, { recursive: true });
   if (bare) {
     git(["init", "--bare", "-b", "main"], dir);
@@ -31,7 +31,7 @@ function initGitRepo(dir, { bare = false } = {}) {
   git(["config", "user.email", "test@graft.local"], dir);
 }
 
-function writeFile(filePath, content) {
+function writeFile(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, "utf8");
 }
@@ -283,8 +283,9 @@ describe("graft reconcile (autonomous bidirectional reconciliation)", () => {
           env: cliEnv,
         });
       } catch (err) {
-        errStatus = err.status;
-        errStdout = err.stdout;
+        const e = err as { status?: number; stdout?: string };
+        errStatus = e.status ?? null;
+        errStdout = String(e.stdout ?? "");
       }
       assert.equal(errStatus, 3);
       const parsed3 = JSON.parse(errStdout);

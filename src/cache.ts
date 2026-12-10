@@ -1,14 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getCacheRoot, inspectLockPath, reclaimStaleLock, runGit, withCacheLock } from "./git.mjs";
-import { normalizeRepoKey } from "./links.mjs";
+import { getCacheRoot, inspectLockPath, reclaimStaleLock, runGit, withCacheLock } from "./git.js";
+import { normalizeRepoKey } from "./links.js";
+import type { CacheCleanResult, CacheInspectResult, CacheLockInfo, CacheRepoInfo } from "./types.js";
 
 const TEMP_CACHE_DIR_RE = /\.(?:upgrade|old|init)-/;
 
 /**
  * Formats a byte count into a concise human-readable string (e.g. `12.4 MB`, `3.1 GB`).
  */
-export function formatBytes(bytes) {
+export function formatBytes(bytes: number): string {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
   const units = ["KB", "MB", "GB", "TB"];
@@ -21,8 +22,8 @@ export function formatBytes(bytes) {
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[idx]}`;
 }
 
-function getDirSizeBytes(rootPath) {
-  let rootStat;
+function getDirSizeBytes(rootPath: string): number {
+  let rootStat: fs.Stats;
   try {
     rootStat = fs.lstatSync(rootPath);
   } catch {
@@ -33,10 +34,10 @@ function getDirSizeBytes(rootPath) {
   if (!rootStat.isDirectory()) return 0;
 
   let total = 0;
-  const stack = [rootPath];
+  const stack: string[] = [rootPath];
   while (stack.length > 0) {
-    const cur = stack.pop();
-    let entries;
+    const cur = stack.pop()!;
+    let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(cur, { withFileTypes: true });
     } catch {
@@ -65,11 +66,11 @@ function getDirSizeBytes(rootPath) {
  * Reads bare, partial-clone, and origin URL metadata in a single `git config --list --local` call
  * (avoids spawning 3 separate git processes per cached repository).
  */
-function readCachedRepoMeta(repoPath) {
+function readCachedRepoMeta(repoPath: string): { bare: boolean; partial: boolean; url: string | null } {
   const raw = runGit(["config", "--list", "--local"], repoPath, { allowFailure: true });
   let bare = false;
   let partial = false;
-  let url = null;
+  let url: string | null = null;
   if (raw) {
     for (const line of raw.split(/\r?\n/)) {
       const eq = line.indexOf("=");
@@ -91,17 +92,17 @@ function readCachedRepoMeta(repoPath) {
  * reports disk usage, bare/partial-clone status per cached repo, and any stale locks.
  * Pass `{ fast: true }` to skip walking legacy full-checkout working trees (keeps `graft doctor` instant).
  */
-export function inspectCache({ fast = false } = {}) {
+export function inspectCache({ fast = false }: { fast?: boolean } = {}): CacheInspectResult {
   const root = getCacheRoot();
   const reposDir = path.join(root, "repos");
   const locksDir = path.join(root, "locks");
 
-  const repos = [];
+  const repos: CacheRepoInfo[] = [];
   let totalBytes = 0;
   let legacyCount = 0;
 
   if (fs.existsSync(reposDir)) {
-    let entries = [];
+    let entries: fs.Dirent[] = [];
     try {
       entries = fs.readdirSync(reposDir, { withFileTypes: true });
     } catch {
@@ -116,7 +117,7 @@ export function inspectCache({ fast = false } = {}) {
         }
         continue;
       }
-      let stat;
+      let stat: fs.Stats;
       try {
         stat = fs.lstatSync(repoPath);
       } catch {
@@ -140,10 +141,10 @@ export function inspectCache({ fast = false } = {}) {
 
   repos.sort((a, b) => b.bytes - a.bytes || a.key.localeCompare(b.key));
 
-  const staleLocks = [];
-  const activeLocks = [];
+  const staleLocks: CacheLockInfo[] = [];
+  const activeLocks: CacheLockInfo[] = [];
   if (fs.existsSync(locksDir)) {
-    let entries = [];
+    let entries: fs.Dirent[] = [];
     try {
       entries = fs.readdirSync(locksDir, { withFileTypes: true });
     } catch {
@@ -174,10 +175,13 @@ export function inspectCache({ fast = false } = {}) {
  * Removes cached remote repositories (all, or matching a specific repo slug/URL/cache key)
  * and atomically reclaims stale lock directories without disturbing active locks.
  */
-export function cleanCache({ target = null, pruneLocks = true } = {}) {
+export function cleanCache({
+  target = null,
+  pruneLocks = true,
+}: { target?: string | null; pruneLocks?: boolean } = {}): CacheCleanResult {
   const info = inspectCache();
   const normTarget = target ? normalizeRepoKey(target) : null;
-  const removedRepos = [];
+  const removedRepos: Array<{ key: string; url: string | null; bytes: number }> = [];
   let freedBytes = 0;
   let skippedActiveLocks = 0;
 
@@ -244,7 +248,7 @@ export function cleanCache({ target = null, pruneLocks = true } = {}) {
     }
   }
 
-  const removedLocks = [];
+  const removedLocks: string[] = [];
   if (pruneLocks) {
     for (const lock of info.staleLocks) {
       if (reclaimStaleLock(lock.path)) {

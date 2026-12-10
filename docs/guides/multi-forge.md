@@ -84,4 +84,4 @@ Even if someone has embedded credentials in a local `origin` URL (`https://user:
 
 - **Proxies**: `graft` inherits standard `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and Git `http.proxy` configuration automatically.
 - **Legacy servers without partial clone support**: If your internal Git server disables `uploadpack.allowFilter` (e.g. older Bitbucket Server or Gitea instances), `graft` detects it and transparently falls back to standard shallow clones.
-- Every single scenario above (authenticated Smart HTTP v2, nested GitLab subgroups, reverse-proxy subpath Gitea/Forgejo, Azure DevOps `_git`, legacy non-filter servers, and live `HTTP_PROXY` routing) is continuously verified against live servers in `test/forges-simulation.test.mjs` across Linux, macOS, and Windows CI.
+- Every single scenario above (authenticated Smart HTTP v2, nested GitLab subgroups, reverse-proxy subpath Gitea/Forgejo, Azure DevOps `_git`, legacy non-filter servers, and live `HTTP_PROXY` routing) is continuously verified against live servers in `test/forges-simulation.test.ts` across Linux, macOS, and Windows CI.

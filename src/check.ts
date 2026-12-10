@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { formatBytes, inspectCache } from "./cache.mjs";
+import { formatBytes, inspectCache } from "./cache.js";
 import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
@@ -11,37 +11,50 @@ import {
   matchesPatterns,
   pathsOverlap,
   walkFilteredFiles,
-} from "./files.mjs";
+} from "./files.js";
 import {
   getGitVersion,
   getSourceCacheLockKey,
   isGitRepo,
   resolveSourceRepo,
   withCacheLocks,
-} from "./git.mjs";
-import { listLinks } from "./links.mjs";
-import { readManifest } from "./manifest.mjs";
-import { hasConflictMarkers, hashCanonicalBuffer } from "./provenance.mjs";
+} from "./git.js";
+import { listLinks } from "./links.js";
+import { readManifest } from "./manifest.js";
+import { hasConflictMarkers, hashCanonicalBuffer } from "./provenance.js";
 import {
   assertNoManifestOverlaps,
   inspectLocalCheckoutState,
   resolveMountNames,
   withReadableSource,
-} from "./sync-helpers.mjs";
+} from "./sync-helpers.js";
+import type { CheckMountReport, CheckMountState, DoctorReport } from "./types.js";
 
 /**
  * Read-only audit of all mounts. Returns structured drift status for CI and AI agents.
  */
 export function checkMounts(
-  cwd,
-  { mountName = null, fetchRemote = false, fromLocal = false, localOverride = null, skipOverlapCheck = false } = {},
-) {
+  cwd: string,
+  {
+    mountName = null,
+    fetchRemote = false,
+    fromLocal = false,
+    localOverride = null,
+    skipOverlapCheck = false,
+  }: {
+    mountName?: string | null;
+    fetchRemote?: boolean;
+    fromLocal?: boolean;
+    localOverride?: string | null;
+    skipOverlapCheck?: boolean;
+  } = {},
+): CheckMountReport[] {
   const manifest = readManifest(cwd);
   if (!skipOverlapCheck) {
     assertNoManifestOverlaps(manifest);
   }
   const names = resolveMountNames(manifest, mountName);
-  const report = [];
+  const report: CheckMountReport[] = [];
 
   for (const name of names) {
     const mount = manifest.mounts[name];
@@ -53,14 +66,14 @@ export function checkMounts(
       assertNoSymlinkSegments(cwd, trackedDst, "mount.files entry");
     }
 
-    const localModified = [];
-    const localAdded = [];
-    const localMissing = [];
-    const localForked = [];
-    const localConflicted = [];
-    const upstreamChanged = [];
-    const upstreamAdded = [];
-    const upstreamDeleted = [];
+    const localModified: string[] = [];
+    const localAdded: string[] = [];
+    const localMissing: string[] = [];
+    const localForked: string[] = [];
+    const localConflicted: string[] = [];
+    const upstreamChanged: string[] = [];
+    const upstreamAdded: string[] = [];
+    const upstreamDeleted: string[] = [];
 
     const stripHeader = mount.header !== false;
     const dstExists = fs.existsSync(dstRoot);
@@ -92,10 +105,10 @@ export function checkMounts(
     }
 
     let sourceAvailable = false;
-    let upstreamCommit = null;
-    let resolvedVia = null;
-    let sourceNote = null;
-    let sourceError = null;
+    let upstreamCommit: string | null = null;
+    let resolvedVia: string | null = null;
+    let sourceNote: string | null = null;
+    let sourceError: string | null = null;
 
     try {
       const cacheLockKey = getSourceCacheLockKey(cwd, mount, { mountName: name, localOverride });
@@ -154,7 +167,7 @@ export function checkMounts(
     const hasUpstream = upstreamChanged.length > 0 || upstreamAdded.length > 0 || upstreamDeleted.length > 0;
     const uninitialized = !mount.commit || (dstExists && !dstIsDir) || (Object.keys(lockedFiles).length > 0 && !dstIsDir);
 
-    let state = "in-sync";
+    let state: CheckMountState = "in-sync";
     if (localConflicted.length > 0) state = "conflicted";
     else if (uninitialized) state = "broken";
     else if (fetchRemote && !sourceAvailable) state = "source-error";
@@ -193,9 +206,9 @@ export function checkMounts(
 /**
  * Full environment, multi-machine link, and repository health check.
  */
-export function doctorMounts(cwd, { fetchRemote = false } = {}) {
-  const warnings = [];
-  const errors = [];
+export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote?: boolean } = {}): DoctorReport {
+  const warnings: string[] = [];
+  const errors: string[] = [];
   const gitVersion = getGitVersion();
   if (!gitVersion) {
     errors.push("Git is not installed or not on PATH.");
@@ -219,7 +232,7 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
 
   const manifest = readManifest(cwd);
   const mountNames = Object.keys(manifest.mounts);
-  const mounts = [];
+  const mounts: DoctorReport["mounts"] = [];
 
   for (let i = 0; i < mountNames.length; i++) {
     const name = mountNames[i];
@@ -241,7 +254,7 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
       );
     }
 
-    let check;
+    let check: CheckMountReport;
     try {
       [check] = checkMounts(cwd, { mountName: name, fetchRemote, skipOverlapCheck: true });
     } catch (err) {
@@ -284,7 +297,7 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
       errors.push(`Mount "${name}" failed to fetch upstream source: ${check.sourceError}`);
     }
 
-    let localCheckoutWarning = null;
+    let localCheckoutWarning: string | null = null;
     try {
       const resolved = resolveSourceRepo(cwd, mount, { mountName: name, fetchRemote: false });
       if (resolved.isLocalCheckout && isGitRepo(resolved.dir)) {
