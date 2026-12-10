@@ -31,7 +31,7 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
       <Navbar active="docs" />
       <DocCodeCopy />
 
-      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-5 py-10 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_230px]">
+      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-5 py-12 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_230px]">
         {/* Left Sidebar */}
         <aside className="hidden lg:block">
           <div className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-6 overflow-y-auto pr-3">
@@ -49,8 +49,8 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
                           href={item.href}
                           className={`block rounded-lg px-3 py-1.5 text-sm no-underline transition-colors ${
                             active
-                              ? "bg-emerald-400/14 font-semibold text-emerald-300"
-                              : "text-[var(--ink-muted)] hover:bg-white/5 hover:text-white"
+                              ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent-ink)]"
+                              : "text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)]"
                           }`}
                         >
                           {item.title}
@@ -73,21 +73,21 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
           />
           <div className="mb-6 flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--ink-dim)]">
             <div className="flex items-center gap-2">
-              <Link href="/docs" className="hover:text-white">
+              <Link href="/docs" className="hover:text-[var(--ink)]">
                 Docs
               </Link>
               <span>/</span>
               <span className="text-[var(--ink-muted)]">{doc.section}</span>
             </div>
             <div className="flex items-center gap-4">
-              <a href={assetPath("/llms.txt")} className="font-mono hover:text-white">
+              <a href={assetPath("/llms.txt")} className="font-mono hover:text-[var(--ink)]">
                 llms.txt
               </a>
               <a
                 href={`https://github.com/gwendall/graft/blob/main/${doc.sourcePath}`}
                 target="_blank"
                 rel="noreferrer"
-                className="hover:text-white"
+                className="hover:text-[var(--ink)]"
               >
                 Edit on GitHub
               </a>
@@ -100,14 +100,14 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
           />
 
           {/* Prev / Next */}
-          <div className="mt-14 grid gap-4 border-t border-[var(--hairline)] pt-8 sm:grid-cols-2">
+          <div className="mt-16 grid gap-4 border-t border-[var(--hairline)] pt-8 sm:grid-cols-2">
             {doc.prev ? (
               <Link
                 href={doc.prev.href}
-                className="surface-panel rounded-xl p-4 no-underline transition-colors hover:border-emerald-400/40"
+                className="surface-panel rounded-xl p-4 no-underline transition-colors hover:border-[var(--hairline-strong)]"
               >
                 <div className="text-sm text-[var(--ink-dim)]">Previous</div>
-                <div className="mt-1 text-base font-semibold text-white">
+                <div className="mt-1 text-base font-semibold text-[var(--ink)]">
                   ← {doc.prev.title}
                 </div>
               </Link>
@@ -117,10 +117,10 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
             {doc.next && (
               <Link
                 href={doc.next.href}
-                className="surface-panel rounded-xl p-4 text-right no-underline transition-colors hover:border-emerald-400/40"
+                className="surface-panel rounded-xl p-4 text-right no-underline transition-colors hover:border-[var(--hairline-strong)]"
               >
                 <div className="text-sm text-[var(--ink-dim)]">Next</div>
-                <div className="mt-1 text-base font-semibold text-white">
+                <div className="mt-1 text-base font-semibold text-[var(--ink)]">
                   {doc.next.title} →
                 </div>
               </Link>
@@ -137,7 +137,7 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
                 <li key={h.id} className={h.level === 3 ? "pl-3" : ""}>
                   <a
                     href={`#${h.id}`}
-                    className="block leading-snug text-[var(--ink-muted)] no-underline transition-colors hover:text-white"
+                    className="block leading-snug text-[var(--ink-muted)] no-underline transition-colors hover:text-[var(--ink)]"
                   >
                     {h.text}
                   </a>
@@ -156,7 +156,7 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
             href="https://github.com/gwendall/graft"
             target="_blank"
             rel="noreferrer"
-            className="no-underline hover:text-white"
+            className="no-underline hover:text-[var(--ink)]"
           >
             GitHub ↗
           </a>

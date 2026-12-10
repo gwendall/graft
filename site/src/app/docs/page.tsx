@@ -14,43 +14,42 @@ export default function DocsIndexPage() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <Navbar active="docs" />
 
-      <main className="mx-auto max-w-5xl px-5 py-14 sm:px-6">
-        <div className="mb-12">
-          <p className="m-0 font-mono text-sm text-emerald-400">Documentation</p>
-          <h1 className="mt-2 text-4xl font-bold tracking-tight text-white">
-            Everything you need to sync code across Git repos.
+      <main className="mx-auto max-w-5xl px-5 py-16 sm:px-6 sm:py-20">
+        <div className="mb-14">
+          <h1 className="m-0 text-4xl font-bold tracking-tight text-[var(--ink)]">
+            Documentation
           </h1>
           <p className="mt-3 max-w-2xl text-base leading-relaxed text-[var(--ink-muted)]">
-            Start with the 2-minute quickstart, explore multi-forge &amp; proxy configurations, or
-            hand <code className="font-mono text-sm text-emerald-300">/llms.txt</code> directly to your AI coding agent.
+            Guides, multi-forge setup, CLI reference, and TypeScript API — or hand{" "}
+            <code className="font-mono text-sm text-[var(--ink)]">/llms.txt</code> directly to your AI coding agent.
           </p>
 
-          <div className="mt-5 flex flex-wrap gap-2.5 text-sm">
+          <div className="mt-6 flex flex-wrap gap-2.5 text-sm">
             <a
               href={assetPath("/llms.txt")}
-              className="rounded-lg border border-emerald-400/35 bg-emerald-400/12 px-3.5 py-1.5 font-mono text-emerald-200 no-underline transition-colors hover:bg-emerald-400/20"
+              className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-1.5 font-mono text-[var(--accent-ink)] no-underline transition-colors hover:opacity-85"
             >
               /llms.txt
             </a>
             <a
               href={assetPath("/skill.md")}
-              className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-1.5 font-mono text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
+              className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-1.5 font-mono text-[var(--ink)] no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
               /skill.md
             </a>
             <a
               href={assetPath("/agents.md")}
-              className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-1.5 font-mono text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
+              className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-1.5 font-mono text-[var(--ink)] no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
               /agents.md
             </a>
           </div>
         </div>
 
-        <div className="space-y-12">
+        <div className="space-y-14">
           {DOC_SECTIONS.map((section) => (
             <section key={section.title}>
-              <h2 className="mb-4 font-mono text-sm font-semibold text-[var(--ink-dim)]">
+              <h2 className="mb-5 font-mono text-sm font-semibold text-[var(--ink-dim)]">
                 {section.title}
               </h2>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -58,13 +57,13 @@ export default function DocsIndexPage() {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className="surface-panel group rounded-xl p-5 no-underline transition-colors hover:border-emerald-400/35"
+                    className="surface-panel group rounded-xl p-5 no-underline transition-colors hover:border-[var(--hairline-strong)]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="m-0 text-base font-semibold text-white transition-colors group-hover:text-emerald-300">
+                      <h3 className="m-0 text-base font-semibold text-[var(--ink)] transition-colors group-hover:text-[var(--accent-ink)]">
                         {item.title}
                       </h3>
-                      <span className="text-sm text-[var(--ink-dim)] transition-colors group-hover:text-emerald-300">
+                      <span className="text-sm text-[var(--ink-dim)] transition-colors group-hover:text-[var(--accent-ink)]">
                         →
                       </span>
                     </div>

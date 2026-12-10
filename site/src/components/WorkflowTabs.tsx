@@ -18,45 +18,49 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
 
   return (
-    <div>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {tabs.map((tab) => {
-          const isActive = tab.id === active.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveId(tab.id)}
-              className={`cursor-pointer rounded-lg border px-4 py-2 text-sm font-medium transition-colors ${
-                isActive
-                  ? "border-emerald-400/40 bg-emerald-400/14 text-emerald-200"
-                  : "border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--hairline-strong)] hover:text-white"
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+    <div className="dark-surface overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
+      {/* Real integrated underline tab bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[var(--code-header)] px-4">
+        <div role="tablist" aria-label="Workflow examples" className="flex items-center gap-1 overflow-x-auto">
+          {tabs.map((tab) => {
+            const isActive = tab.id === active.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setActiveId(tab.id)}
+                className={`-mb-px cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
+                  isActive
+                    ? "border-emerald-400 text-white"
+                    : "border-transparent text-[#9ca3af] hover:text-white"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-3 py-2">
+          <Link
+            href={active.docsHref}
+            className="text-sm font-medium text-emerald-400 no-underline hover:text-emerald-300"
+          >
+            Docs →
+          </Link>
+          <CopyTextButton text={active.code} tone="dark" />
+        </div>
       </div>
 
-      <div className="surface-panel overflow-hidden rounded-xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4 py-3">
-          <span className="font-mono text-sm text-[var(--ink-muted)]">{active.subtitle}</span>
-          <div className="flex items-center gap-3">
-            <Link
-              href={active.docsHref}
-              className="text-sm font-medium text-emerald-300 no-underline hover:text-emerald-200"
-            >
-              Read docs →
-            </Link>
-            <CopyTextButton text={active.code} />
-          </div>
-        </div>
-        <div
-          className="code-surface overflow-x-auto bg-[#060a09] p-5"
-          dangerouslySetInnerHTML={{ __html: active.highlightedHtml }}
-        />
+      <div className="border-b border-white/8 bg-[#131518] px-5 py-2.5 font-mono text-sm text-[#a1a1aa]">
+        {active.subtitle}
       </div>
+
+      <div
+        className="code-surface dark-surface overflow-x-auto p-5"
+        dangerouslySetInnerHTML={{ __html: active.highlightedHtml }}
+      />
     </div>
   );
 }

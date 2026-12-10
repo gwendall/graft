@@ -11,24 +11,46 @@ export interface HighlightedInstallTab {
   highlightedHtml: string;
 }
 
+export interface HighlightedSimStep {
+  id: string;
+  stepNum: string;
+  label: string;
+  command: string;
+  statusTag: string;
+  statusTone: "emerald" | "amber" | "teal";
+  summary: string;
+  upstreamMeta: string;
+  consumerMeta: string;
+  upstreamHtml: string;
+  consumerHtml: string;
+  terminalLines: { text: string; tone?: "dim" | "emerald" | "amber" | "teal" | "white" }[];
+}
+
 export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
   const [activeId, setActiveId] = useState(tabs[0]?.id ?? "npx");
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
 
   return (
     <div className="mx-auto max-w-2xl">
-      <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
+      {/* Unified segmented control */}
+      <div
+        role="tablist"
+        aria-label="Install method"
+        className="mb-3 inline-flex flex-wrap items-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-elevated)] p-1"
+      >
         {tabs.map((tab) => {
           const isActive = tab.id === active.id;
           return (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => setActiveId(tab.id)}
-              className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
+              className={`cursor-pointer rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors ${
                 isActive
-                  ? "border-emerald-400/40 bg-emerald-400/12 text-emerald-200"
-                  : "border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--hairline-strong)] hover:text-white"
+                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-sm"
+                  : "text-[var(--ink-muted)] hover:text-[var(--ink)]"
               }`}
             >
               {tab.label}
@@ -37,7 +59,8 @@ export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
         })}
       </div>
 
-      <div className="surface-panel flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-left">
+      {/* Crisp dark command bar */}
+      <div className="dark-surface flex items-center justify-between gap-3 rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] px-4 py-3 text-left text-[#e6edf3]">
         <div className="flex min-w-0 items-center gap-2.5 overflow-x-auto">
           <span className="select-none font-mono text-sm text-emerald-400">$</span>
           <div
@@ -45,219 +68,18 @@ export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
             dangerouslySetInnerHTML={{ __html: active.highlightedHtml }}
           />
         </div>
-        <CopyTextButton text={active.cmd} className="shrink-0" />
+        <CopyTextButton text={active.cmd} tone="dark" className="shrink-0" />
       </div>
     </div>
   );
 }
 
-interface SimStep {
-  id: string;
-  stepNum: string;
-  label: string;
-  command: string;
-  badge: string;
-  badgeTone: "emerald" | "amber" | "teal";
-  summary: string;
-  upstreamCommit: string;
-  upstreamBranch: string;
-  upstreamSnippet: string;
-  consumerStatus: string;
-  consumerSnippet: string;
-  terminalLines: { text: string; tone?: "dim" | "emerald" | "amber" | "teal" | "white" }[];
-}
-
-const SIM_STEPS: SimStep[] = [
-  {
-    id: "add",
-    stepNum: "01",
-    label: "graft add",
-    command: 'graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork "theme.ts"',
-    badge: "in-sync",
-    badgeTone: "emerald",
-    summary: "Fetches ONLY packages/ui/src via a bare blobless cache (zero local clone). Commits real source files with @graft-source headers and marks theme.ts as an intentional consumer fork.",
-    upstreamCommit: "a1b2c3d",
-    upstreamBranch: "main",
-    upstreamSnippet: `// packages/ui/src/Composer.tsx
-export function Composer({ placeholder = "Message..." }) {
-  const [text, setText] = useState("");
-  return <Input value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// packages/ui/src/theme.ts
-export const accent = "#10b981";
-export const radius = 12;`,
-    consumerStatus: "in-sync · 2 files · 1 forked",
-    consumerSnippet: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@a1b2c3d
-// Synced by graft. Edit upstream or run \`graft push\` to send local fixes upstream.
-export function Composer({ placeholder = "Message..." }) {
-  const [text, setText] = useState("");
-  return <Input value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// src/vendor/ui-kit/theme.ts  [forked]
-export const accent = "#6366f1"; // custom brand color kept across pulls!
-export const radius = 12;`,
-    terminalLines: [
-      { text: "$ graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork theme.ts", tone: "white" },
-      { text: "  resolved remote bare/blobless cache (0 unused blobs downloaded)", tone: "dim" },
-      { text: "  + Composer.tsx  (stamped @graft-source)", tone: "emerald" },
-      { text: "  + theme.ts      (stamped @graft-source · marked forked)", tone: "teal" },
-      { text: "✓ Added mount ui-kit @ a1b2c3d -> src/vendor/ui-kit (184 ms)", tone: "emerald" },
-    ],
-  },
-  {
-    id: "diverge",
-    stepNum: "02",
-    label: "Both sides edit",
-    command: "graft status --fetch",
-    badge: "diverged",
-    badgeTone: "amber",
-    summary: "Upstream adds keyboard shortcuts in Composer.tsx (commit f8e9d0a) AND bumps radius in theme.ts. Meanwhile, you fix a mobile focus bug on line 4 of Composer.tsx in your consumer app.",
-    upstreamCommit: "f8e9d0a",
-    upstreamBranch: "main",
-    upstreamSnippet: `// packages/ui/src/Composer.tsx  (upstream commit f8e9d0a)
-export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
-  const [text, setText] = useState("");
-  return <Input value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// packages/ui/src/theme.ts
-export const accent = "#10b981";
-export const radius = 16; // upstream bumped radius`,
-    consumerStatus: "diverged · 1 local edit · 1 forked",
-    consumerSnippet: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@a1b2c3d
-// Synced by graft. Edit upstream or run \`graft push\` to send local fixes upstream.
-export function Composer({ placeholder = "Message..." }) {
-  const [text, setText] = useState("");
-  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// src/vendor/ui-kit/theme.ts  [forked]
-export const accent = "#6366f1"; // stays green in graft check
-export const radius = 12;`,
-    terminalLines: [
-      { text: "$ graft status --fetch", tone: "white" },
-      { text: "  ui-kit   diverged   acme/design-system@main  (a1b2c3d -> f8e9d0a)", tone: "amber" },
-      { text: "    • Composer.tsx   modified locally + updated upstream (3-way merge ready)", tone: "amber" },
-      { text: "    • theme.ts       forked (will 3-way merge on pull; ignored by check/push)", tone: "teal" },
-      { text: "  hint: run `graft pull` to 3-way merge upstream updates safely", tone: "dim" },
-    ],
-  },
-  {
-    id: "pull",
-    stepNum: "03",
-    label: "graft pull (3-way)",
-    command: "graft pull ui-kit",
-    badge: "merged cleanly",
-    badgeTone: "emerald",
-    summary: "Fetches base ancestor a1b2c3d and runs real git merge-file. Both upstream's submitOnEnter prop AND your local autoFocus fix survive cleanly — and theme.ts keeps your #6366f1 brand while picking up radius = 16.",
-    upstreamCommit: "f8e9d0a",
-    upstreamBranch: "main",
-    upstreamSnippet: `// packages/ui/src/Composer.tsx  (upstream @ f8e9d0a)
-export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
-  const [text, setText] = useState("");
-  return <Input value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// packages/ui/src/theme.ts
-export const accent = "#10b981";
-export const radius = 16;`,
-    consumerStatus: "local-edits · merged cleanly · exit 0",
-    consumerSnippet: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@f8e9d0a
-// Synced by graft. Edit upstream or run \`graft push\` to send local fixes upstream.
-export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
-  const [text, setText] = useState("");
-  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// src/vendor/ui-kit/theme.ts  [forked · 3-way merged!]
-export const accent = "#6366f1"; // local fork preserved!
-export const radius = 16;        // upstream update merged!`,
-    terminalLines: [
-      { text: "$ graft pull ui-kit", tone: "white" },
-      { text: "  base ancestor a1b2c3d resolved from bare cache", tone: "dim" },
-      { text: "  M Composer.tsx   3-way merged cleanly (0 conflicts)", tone: "emerald" },
-      { text: "  M theme.ts       3-way merged cleanly (forked override preserved)", tone: "teal" },
-      { text: "✓ Pulled ui-kit @ f8e9d0a (exit 0)", tone: "emerald" },
-    ],
-  },
-  {
-    id: "push",
-    stepNum: "04",
-    label: "graft push --remote",
-    command: 'graft push ui-kit --branch graft/fix-autofocus --commit "fix(ui): mobile autoFocus" --remote',
-    badge: "PR branch pushed",
-    badgeTone: "teal",
-    summary: "Opens an isolated sparse worktree, strips @graft-source headers, skips forked theme.ts, commits ONLY Composer.tsx, pushes graft/fix-autofocus to origin, and prints the PR link.",
-    upstreamCommit: "7c4e12b",
-    upstreamBranch: "graft/fix-autofocus (PR)",
-    upstreamSnippet: `// packages/ui/src/Composer.tsx  (PR branch graft/fix-autofocus — headers stripped!)
-export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
-  const [text, setText] = useState("");
-  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
-}
-
-// packages/ui/src/theme.ts  (UNTOUCHED — consumer fork never leaks upstream!)
-export const accent = "#10b981";
-export const radius = 16;`,
-    consumerStatus: "PR open · graft.json safely stays pinned to main",
-    consumerSnippet: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@f8e9d0a
-// Synced by graft. Edit upstream or run \`graft push\` to send local fixes upstream.
-export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
-  const [text, setText] = useState("");
-  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
-}
-// graft.json stays locked to main until PR merges so a pull never clobbers your fix!`,
-    terminalLines: [
-      { text: '$ graft push ui-kit --branch graft/fix-autofocus --commit "fix(ui): mobile autoFocus" --remote', tone: "white" },
-      { text: "  isolated sparse worktree -> stripped @graft-source headers", tone: "dim" },
-      { text: "  ↑ Composer.tsx  (skipped forked: theme.ts)", tone: "teal" },
-      { text: "✓ Pushed graft/fix-autofocus (7c4e12b) to origin", tone: "emerald" },
-      { text: "  PR: https://github.com/acme/design-system/pull/new/graft%2Ffix-autofocus", tone: "teal" },
-    ],
-  },
-  {
-    id: "reconcile",
-    stepNum: "05",
-    label: "graft reconcile (CI)",
-    command: 'graft reconcile --remote --verify "pnpm test" --json',
-    badge: "autonomous CI",
-    badgeTone: "emerald",
-    summary: "In CI on a cron or webhook, one command pulls upstream, merges 3-way, runs your test suite BEFORE pushing (exits 3 on test failure with zero remote pushes), and stays idempotent on every tick.",
-    upstreamCommit: "7c4e12b",
-    upstreamBranch: "graft/reconcile/ui-kit",
-    upstreamSnippet: `// Upstream remote branch: graft/reconcile/ui-kit
-// Tree SHA already matches -> remoteUpToDate: true (zero redundant force-pushes!)
-// Deterministic exit codes:
-//   0 = converged cleanly & --verify passed
-//   1 = structural / source error
-//   2 = merge conflict markers written (stops before push)
-//   3 = --verify failed (zero commits pushed upstream)`,
-    consumerStatus: "verified · idempotent · exit 0",
-    consumerSnippet: `{
-  "exitCode": 0,
-  "changedLocal": false,
-  "pushedUpstream": false,
-  "verification": { "cmd": "pnpm test", "passed": true, "durationMs": 1420 },
-  "mounts": [
-    { "name": "ui-kit", "action": "noop", "remoteUpToDate": true }
-  ]
-}`,
-    terminalLines: [
-      { text: '$ graft reconcile --remote --verify "pnpm test" --json', tone: "white" },
-      { text: "  verify: running `pnpm test` before remote push...", tone: "dim" },
-      { text: "  verify: passed (1.42s)", tone: "emerald" },
-      { text: "  ui-kit: remote branch graft/reconcile/ui-kit already matches tree SHA", tone: "teal" },
-      { text: "✓ Reconcile converged (exit 0 · idempotent)", tone: "emerald" },
-    ],
-  },
-];
-
 export function SyncSurfaceShowcase({
+  steps,
   jsonStatusHtml,
   jsonReconcileHtml,
 }: {
+  steps: HighlightedSimStep[];
   jsonStatusHtml: string;
   jsonReconcileHtml: string;
 }) {
@@ -265,34 +87,40 @@ export function SyncSurfaceShowcase({
   const [stepIdx, setStepIdx] = useState(0);
   const [gifTab, setGifTab] = useState<"workflow" | "reconcile">("workflow");
 
-  const step = SIM_STEPS[stepIdx];
+  const step = steps[stepIdx] ?? steps[0];
 
-  const badgeStyles =
-    step.badgeTone === "emerald"
-      ? "text-emerald-300"
-      : step.badgeTone === "amber"
-        ? "text-amber-300"
+  const statusToneClass =
+    step.statusTone === "emerald"
+      ? "text-emerald-400"
+      : step.statusTone === "amber"
+        ? "text-amber-400"
         : "text-teal-300";
 
   return (
     <div className="mx-auto max-w-5xl text-left">
-      {/* Top Surface Switcher */}
-      <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+      {/* Real underline tabs */}
+      <div
+        role="tablist"
+        aria-label="Demo view"
+        className="mb-6 flex items-center justify-center gap-6 border-b border-[var(--hairline)]"
+      >
         {[
-          { id: "simulator" as const, label: "Interactive Sync Simulator" },
-          { id: "gif" as const, label: "Real CLI Recording" },
-          { id: "json" as const, label: "CI & Agent JSON" },
+          { id: "simulator" as const, label: "Interactive Simulator" },
+          { id: "gif" as const, label: "CLI Recording" },
+          { id: "json" as const, label: "JSON Contract" },
         ].map((tab) => {
           const active = surface === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setSurface(tab.id)}
-              className={`cursor-pointer rounded-lg border px-4 py-2 text-sm font-medium transition-colors ${
+              className={`-mb-px cursor-pointer border-b-2 pb-3 text-sm font-medium transition-colors ${
                 active
-                  ? "border-emerald-400/40 bg-emerald-400/12 text-white"
-                  : "border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--hairline-strong)] hover:text-white"
+                  ? "border-[var(--accent)] text-[var(--ink)]"
+                  : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]"
               }`}
             >
               {tab.label}
@@ -301,44 +129,46 @@ export function SyncSurfaceShowcase({
         })}
       </div>
 
-      {/* Surface 1: Interactive 5-Step Simulator */}
+      {/* Surface 1: Shiki-Highlighted 5-Step Simulator + Terminal */}
       {surface === "simulator" && (
-        <div className="panel-enter surface-panel overflow-hidden rounded-xl">
-          {/* Stepper Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4 py-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {SIM_STEPS.map((s, idx) => {
+        <div className="panel-enter dark-surface overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
+          {/* Stepper Underline Tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[var(--code-header)] px-4">
+            <div role="tablist" aria-label="Workflow steps" className="flex flex-wrap items-center gap-1 overflow-x-auto">
+              {steps.map((s, idx) => {
                 const active = idx === stepIdx;
                 return (
                   <button
                     key={s.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => setStepIdx(idx)}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                    className={`-mb-px flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                       active
-                        ? "bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-400/35"
-                        : "text-[var(--ink-muted)] hover:bg-white/5 hover:text-white"
+                        ? "border-emerald-400 text-white"
+                        : "border-transparent text-[#9ca3af] hover:text-white"
                     }`}
                   >
-                    <span className="font-mono opacity-60">{s.stepNum}</span>
+                    <span className="font-mono opacity-55">{s.stepNum}</span>
                     <span>{s.label}</span>
                   </button>
                 );
               })}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 py-2">
               <button
                 type="button"
-                onClick={() => setStepIdx((i) => (i > 0 ? i - 1 : SIM_STEPS.length - 1))}
-                className="cursor-pointer rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink-muted)] hover:text-white"
+                onClick={() => setStepIdx((i) => (i > 0 ? i - 1 : steps.length - 1))}
+                className="cursor-pointer rounded-md border border-white/12 bg-white/5 px-2.5 py-1 text-sm text-[#cbd5e1] transition-colors hover:bg-white/10 hover:text-white"
                 aria-label="Previous step"
               >
-                ← Prev
+                ←
               </button>
               <button
                 type="button"
-                onClick={() => setStepIdx((i) => (i + 1) % SIM_STEPS.length)}
-                className="cursor-pointer rounded-lg border border-emerald-400/35 bg-emerald-400/12 px-3 py-1.5 text-sm font-medium text-emerald-200 hover:bg-emerald-400/20"
+                onClick={() => setStepIdx((i) => (i + 1) % steps.length)}
+                className="cursor-pointer rounded-md border border-white/15 bg-white/10 px-3 py-1 text-sm font-medium text-white transition-colors hover:bg-white/15"
                 aria-label="Next step"
               >
                 Next →
@@ -346,63 +176,62 @@ export function SyncSurfaceShowcase({
             </div>
           </div>
 
-          {/* Step Explanation Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[#0c1210] px-5 py-3.5">
-            <p className="m-0 max-w-3xl text-sm leading-relaxed text-[#d0ded8]">{step.summary}</p>
-            <span className={`shrink-0 font-mono text-sm font-medium ${badgeStyles}`}>
-              [{step.badge}]
+          {/* Concise Step Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#131518] px-5 py-3.5">
+            <p className="m-0 max-w-3xl text-sm leading-relaxed text-[#d4d4d8]">{step.summary}</p>
+            <span className={`shrink-0 font-mono text-sm font-medium ${statusToneClass}`}>
+              {step.statusTag}
             </span>
           </div>
 
-          {/* Side-by-side Upstream <-> Consumer Code Views (flat hairlines, no nested boxes) */}
-          <div className="grid divide-y divide-[var(--hairline)] md:grid-cols-2 md:divide-x md:divide-y-0">
-            <div className="min-w-0 bg-[#070b0a] p-5">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-sm">
-                <span className="font-semibold text-white">
-                  Upstream <span className="font-normal text-[var(--ink-dim)]">acme/design-system</span>
-                </span>
-                <span className="text-teal-300">
-                  {step.upstreamBranch} @ {step.upstreamCommit}
-                </span>
+          {/* Side-by-side Shiki-Highlighted Source Code */}
+          <div className="grid divide-y divide-white/10 md:grid-cols-2 md:divide-x md:divide-y-0">
+            <div className="min-w-0 p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-2.5 font-mono text-sm">
+                <span className="font-semibold text-white">acme/design-system</span>
+                <span className="text-[#9ca3af]">{step.upstreamMeta}</span>
               </div>
-              <pre className="m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#c9ddd5]">
-                <code>{step.upstreamSnippet}</code>
-              </pre>
+              <div
+                className="code-surface dark-surface overflow-x-auto"
+                dangerouslySetInnerHTML={{ __html: step.upstreamHtml }}
+              />
             </div>
 
-            <div className="min-w-0 bg-[#070b0a] p-5">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-sm">
-                <span className="font-semibold text-white">
-                  Consumer <span className="font-normal text-[var(--ink-dim)]">acme/mobile-app</span>
-                </span>
-                <span className="text-emerald-300">{step.consumerStatus}</span>
+            <div className="min-w-0 p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-2.5 font-mono text-sm">
+                <span className="font-semibold text-white">acme/mobile-app</span>
+                <span className="text-emerald-400">{step.consumerMeta}</span>
               </div>
-              <pre className="m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#c9ddd5]">
-                <code>{step.consumerSnippet}</code>
-              </pre>
+              <div
+                className="code-surface dark-surface overflow-x-auto"
+                dangerouslySetInnerHTML={{ __html: step.consumerHtml }}
+              />
             </div>
           </div>
 
-          {/* Terminal Output Footer */}
-          <div className="border-t border-[var(--hairline)] bg-[#050807] px-5 py-4">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <span className="font-mono text-sm text-[var(--ink-dim)]">Terminal Output</span>
-              <CopyTextButton text={step.command} label="Copy command" />
+          {/* Distinct Terminal Session */}
+          <div className="border-t border-white/12 bg-[#08090b] px-5 py-4">
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/8 pb-2.5">
+              <div className="flex items-center gap-2 font-mono text-sm text-[#9ca3af]">
+                <span className="text-emerald-400">~/code/mobile-app</span>
+                <span>zsh</span>
+              </div>
+              <CopyTextButton text={step.command} label="Copy command" tone="dark" />
             </div>
-            <div className="space-y-1 font-mono text-sm leading-relaxed">
+            <div className="dark-surface space-y-1.5 overflow-x-auto font-mono text-sm leading-relaxed">
               {step.terminalLines.map((line, i) => {
                 const toneClass =
                   line.tone === "emerald"
-                    ? "text-emerald-300"
+                    ? "text-emerald-400"
                     : line.tone === "amber"
                       ? "text-amber-300"
                       : line.tone === "teal"
                         ? "text-teal-300"
                         : line.tone === "dim"
-                          ? "text-[var(--ink-dim)]"
-                          : "text-white";
+                          ? "text-[#8b949e]"
+                          : "font-medium text-white";
                 return (
-                  <div key={i} className={`overflow-x-auto whitespace-pre ${toneClass}`}>
+                  <div key={i} className={`whitespace-pre ${toneClass}`}>
                     {line.text}
                   </div>
                 );
@@ -412,39 +241,41 @@ export function SyncSurfaceShowcase({
         </div>
       )}
 
-      {/* Surface 2: Real Recorded CLI GIFs (clean command bar, zero fake traffic lights) */}
+      {/* Surface 2: Real Recorded CLI GIFs */}
       {surface === "gif" && (
-        <div className="panel-enter surface-panel overflow-hidden rounded-xl">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4 py-3">
-            <span className="font-mono text-sm text-[var(--ink-muted)]">
-              Recorded live against real Git repositories
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
+        <div className="panel-enter dark-surface overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[var(--code-header)] px-4">
+            <div role="tablist" aria-label="Recording selection" className="flex items-center gap-4">
               <button
                 type="button"
+                role="tab"
+                aria-selected={gifTab === "workflow"}
                 onClick={() => setGifTab("workflow")}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                className={`-mb-px cursor-pointer border-b-2 py-3 text-sm font-medium transition-colors ${
                   gifTab === "workflow"
-                    ? "bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-400/35"
-                    : "text-[var(--ink-muted)] hover:text-white"
+                    ? "border-emerald-400 text-white"
+                    : "border-transparent text-[#9ca3af] hover:text-white"
                 }`}
               >
                 Core Workflow (add → pull → push)
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={gifTab === "reconcile"}
                 onClick={() => setGifTab("reconcile")}
-                className={`cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                className={`-mb-px cursor-pointer border-b-2 py-3 text-sm font-medium transition-colors ${
                   gifTab === "reconcile"
-                    ? "bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-400/35"
-                    : "text-[var(--ink-muted)] hover:text-white"
+                    ? "border-emerald-400 text-white"
+                    : "border-transparent text-[#9ca3af] hover:text-white"
                 }`}
               >
                 CI Reconcile (--verify gate)
               </button>
             </div>
+            <span className="py-2 font-mono text-sm text-[#9ca3af]">Live terminal capture</span>
           </div>
-          <div className="bg-[#060a09] p-4 sm:p-6">
+          <div className="bg-[#090a0c] p-4 sm:p-6">
             <img
               src={assetPath(gifTab === "workflow" ? "/media/demo-workflow.gif" : "/media/demo-reconcile.gif")}
               alt={
@@ -460,25 +291,25 @@ export function SyncSurfaceShowcase({
 
       {/* Surface 3: Headless JSON Contract */}
       {surface === "json" && (
-        <div className="panel-enter grid gap-4 md:grid-cols-2">
-          <div className="surface-panel min-w-0 overflow-hidden rounded-xl">
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4 py-3">
-              <span className="min-w-0 truncate font-mono text-sm text-emerald-300">$ graft status --json</span>
-              <span className="shrink-0 whitespace-nowrap font-mono text-sm text-[var(--ink-dim)]">exit 0 / 1</span>
+        <div className="panel-enter grid gap-6 md:grid-cols-2">
+          <div className="dark-surface min-w-0 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[var(--code-header)] px-4 py-3">
+              <span className="min-w-0 truncate font-mono text-sm text-white">$ graft status --json</span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-sm text-[#9ca3af]">exit 0 / 1</span>
             </div>
             <div
-              className="code-surface overflow-x-auto bg-[#060a09] p-4"
+              className="code-surface dark-surface overflow-x-auto p-5"
               dangerouslySetInnerHTML={{ __html: jsonStatusHtml }}
             />
           </div>
 
-          <div className="surface-panel min-w-0 overflow-hidden rounded-xl">
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4 py-3">
-              <span className="min-w-0 truncate font-mono text-sm text-teal-300">$ graft reconcile --remote --verify &quot;pnpm test&quot; --json</span>
-              <span className="shrink-0 whitespace-nowrap font-mono text-sm text-[var(--ink-dim)]">exit 0–3</span>
+          <div className="dark-surface min-w-0 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[var(--code-header)] px-4 py-3">
+              <span className="min-w-0 truncate font-mono text-sm text-white">$ graft reconcile --remote --verify &quot;pnpm test&quot; --json</span>
+              <span className="shrink-0 whitespace-nowrap font-mono text-sm text-[#9ca3af]">exit 0–3</span>
             </div>
             <div
-              className="code-surface overflow-x-auto bg-[#060a09] p-4"
+              className="code-surface dark-surface overflow-x-auto p-5"
               dangerouslySetInnerHTML={{ __html: jsonReconcileHtml }}
             />
           </div>

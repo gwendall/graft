@@ -4,6 +4,7 @@ import {
   InstallSwitcher,
   SyncSurfaceShowcase,
   type HighlightedInstallTab,
+  type HighlightedSimStep,
 } from "@/components/InteractiveSyncShowcase";
 import { MultiForgePlayground } from "@/components/MultiForgePlayground";
 import { WorkflowTabs, type HighlightedWorkflowTab } from "@/components/WorkflowTabs";
@@ -12,29 +13,202 @@ import { highlightCode } from "@/lib/highlight";
 import { assetPath } from "@/lib/paths";
 
 const RAW_INSTALL_TABS = [
-  {
-    id: "npx",
-    label: "npx (zero install)",
-    lang: "bash",
-    cmd: "npx graft-sync --help",
-  },
-  {
-    id: "npm",
-    label: "npm (global)",
-    lang: "bash",
-    cmd: "npm install -g graft-sync",
-  },
-  {
-    id: "bun",
-    label: "Bun",
-    lang: "bash",
-    cmd: "bunx graft-sync --help",
-  },
+  { id: "npx", label: "npx", lang: "bash", cmd: "npx graft-sync --help" },
+  { id: "npm", label: "npm -g", lang: "bash", cmd: "npm install -g graft-sync" },
+  { id: "bun", label: "Bun", lang: "bash", cmd: "bunx graft-sync --help" },
   {
     id: "agent",
-    label: "AI Agent Prompt",
+    label: "AI Agent",
     lang: "text",
     cmd: "Read https://raw.githubusercontent.com/gwendall/graft/main/llms.txt and set up graft in this project.",
+  },
+];
+
+const RAW_SIM_STEPS = [
+  {
+    id: "add",
+    stepNum: "01",
+    label: "add",
+    command: 'graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork "theme.ts"',
+    statusTag: "in-sync",
+    statusTone: "emerald" as const,
+    summary: "Fetches only packages/ui/src via a bare blobless cache. Commits real source files with @graft-source headers and marks theme.ts as a consumer fork.",
+    upstreamMeta: "main @ a1b2c3d",
+    consumerMeta: "2 files · 1 forked",
+    upstreamLang: "tsx",
+    consumerLang: "tsx",
+    upstreamCode: `// packages/ui/src/Composer.tsx
+export function Composer({ placeholder = "Message..." }) {
+  const [text, setText] = useState("");
+  return <Input value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// packages/ui/src/theme.ts
+export const accent = "#059669";
+export const radius = 12;`,
+    consumerCode: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@a1b2c3d
+// Synced by graft. Edit upstream or run \`graft push\`.
+export function Composer({ placeholder = "Message..." }) {
+  const [text, setText] = useState("");
+  return <Input value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// src/vendor/ui-kit/theme.ts (forked)
+export const accent = "#2563eb";
+export const radius = 12;`,
+    terminalLines: [
+      { text: "$ graft add ui-kit --repo acme/design-system --from packages/ui/src --to src/vendor/ui-kit --fork theme.ts", tone: "white" as const },
+      { text: "  bare/blobless cache ready (0 unused blobs fetched)", tone: "dim" as const },
+      { text: "  + Composer.tsx   stamped @graft-source", tone: "emerald" as const },
+      { text: "  + theme.ts       stamped @graft-source · forked", tone: "teal" as const },
+      { text: "✓ Added ui-kit @ a1b2c3d -> src/vendor/ui-kit (184 ms)", tone: "emerald" as const },
+    ],
+  },
+  {
+    id: "diverge",
+    stepNum: "02",
+    label: "diverge",
+    command: "graft status --fetch",
+    statusTag: "diverged",
+    statusTone: "amber" as const,
+    summary: "Upstream adds submitOnEnter and bumps radius to 16. Meanwhile, you add autoFocus locally in your consumer app.",
+    upstreamMeta: "main @ f8e9d0a",
+    consumerMeta: "1 local edit · 1 forked",
+    upstreamLang: "tsx",
+    consumerLang: "tsx",
+    upstreamCode: `// packages/ui/src/Composer.tsx (f8e9d0a)
+export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
+  const [text, setText] = useState("");
+  return <Input value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// packages/ui/src/theme.ts
+export const accent = "#059669";
+export const radius = 16;`,
+    consumerCode: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@a1b2c3d
+// Synced by graft. Edit upstream or run \`graft push\`.
+export function Composer({ placeholder = "Message..." }) {
+  const [text, setText] = useState("");
+  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// src/vendor/ui-kit/theme.ts (forked — stays green in check)
+export const accent = "#2563eb";
+export const radius = 12;`,
+    terminalLines: [
+      { text: "$ graft status --fetch", tone: "white" as const },
+      { text: "  ui-kit   diverged   acme/design-system@main (a1b2c3d -> f8e9d0a)", tone: "amber" as const },
+      { text: "  • Composer.tsx   local edit + upstream update (3-way merge ready)", tone: "amber" as const },
+      { text: "  • theme.ts       forked (merges on pull, skipped on push)", tone: "teal" as const },
+    ],
+  },
+  {
+    id: "pull",
+    stepNum: "03",
+    label: "pull",
+    command: "graft pull ui-kit",
+    statusTag: "3-way merged",
+    statusTone: "emerald" as const,
+    summary: "Runs git merge-file against common ancestor a1b2c3d. Both edits merge cleanly; theme.ts keeps your brand accent while picking up radius = 16.",
+    upstreamMeta: "main @ f8e9d0a",
+    consumerMeta: "merged cleanly · exit 0",
+    upstreamLang: "tsx",
+    consumerLang: "tsx",
+    upstreamCode: `// packages/ui/src/Composer.tsx (f8e9d0a)
+export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
+  const [text, setText] = useState("");
+  return <Input value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// packages/ui/src/theme.ts
+export const accent = "#059669";
+export const radius = 16;`,
+    consumerCode: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@f8e9d0a
+// Synced by graft. Edit upstream or run \`graft push\`.
+export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
+  const [text, setText] = useState("");
+  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// src/vendor/ui-kit/theme.ts (forked · 3-way merged)
+export const accent = "#2563eb";
+export const radius = 16;`,
+    terminalLines: [
+      { text: "$ graft pull ui-kit", tone: "white" as const },
+      { text: "  base ancestor a1b2c3d resolved from bare cache", tone: "dim" as const },
+      { text: "  M Composer.tsx   3-way merged (0 conflicts)", tone: "emerald" as const },
+      { text: "  M theme.ts       3-way merged (fork preserved)", tone: "teal" as const },
+      { text: "✓ Pulled ui-kit @ f8e9d0a (exit 0)", tone: "emerald" as const },
+    ],
+  },
+  {
+    id: "push",
+    stepNum: "04",
+    label: "push",
+    command: 'graft push ui-kit --branch graft/fix-autofocus --commit "fix(ui): mobile autoFocus" --remote',
+    statusTag: "PR opened",
+    statusTone: "teal" as const,
+    summary: "Commits inside an isolated sparse worktree, strips @graft-source headers, skips forked theme.ts, pushes the branch, and prints the PR link.",
+    upstreamMeta: "graft/fix-autofocus @ 7c4e12b",
+    consumerMeta: "graft.json pinned to main",
+    upstreamLang: "tsx",
+    consumerLang: "tsx",
+    upstreamCode: `// packages/ui/src/Composer.tsx (headers stripped on PR branch)
+export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
+  const [text, setText] = useState("");
+  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
+}
+
+// packages/ui/src/theme.ts (untouched — fork never leaks)
+export const accent = "#059669";
+export const radius = 16;`,
+    consumerCode: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@f8e9d0a
+// Synced by graft. Edit upstream or run \`graft push\`.
+export function Composer({ placeholder = "Message...", submitOnEnter = true }) {
+  const [text, setText] = useState("");
+  return <Input autoFocus value={text} onChange={setText} placeholder={placeholder} />;
+}`,
+    terminalLines: [
+      { text: '$ graft push ui-kit --branch graft/fix-autofocus --commit "fix(ui): mobile autoFocus" --remote', tone: "white" as const },
+      { text: "  sparse worktree -> stripped @graft-source headers", tone: "dim" as const },
+      { text: "  ↑ Composer.tsx   (skipped forked: theme.ts)", tone: "teal" as const },
+      { text: "✓ Pushed graft/fix-autofocus (7c4e12b) to origin", tone: "emerald" as const },
+      { text: "  PR: https://github.com/acme/design-system/pull/new/graft%2Ffix-autofocus", tone: "teal" as const },
+    ],
+  },
+  {
+    id: "reconcile",
+    stepNum: "05",
+    label: "reconcile",
+    command: 'graft reconcile --remote --verify "pnpm test" --json',
+    statusTag: "CI converged",
+    statusTone: "emerald" as const,
+    summary: "In CI on a schedule, pulls upstream, runs --verify before pushing (exits 3 on test failure with zero pushes), and stays idempotent on repeat runs.",
+    upstreamMeta: "graft/reconcile/ui-kit",
+    consumerMeta: "verified · exit 0",
+    upstreamLang: "bash",
+    consumerLang: "json",
+    upstreamCode: `# Exit codes for CI & AI agents:
+# 0  converged cleanly & --verify passed
+# 1  structural or source error
+# 2  merge conflicts written (stops before push)
+# 3  --verify failed (zero commits pushed)`,
+    consumerCode: `{
+  "exitCode": 0,
+  "changedLocal": false,
+  "pushedUpstream": false,
+  "verification": { "cmd": "pnpm test", "passed": true },
+  "mounts": [
+    { "name": "ui-kit", "action": "noop", "remoteUpToDate": true }
+  ]
+}`,
+    terminalLines: [
+      { text: '$ graft reconcile --remote --verify "pnpm test" --json', tone: "white" as const },
+      { text: "  verify: running `pnpm test` before remote push...", tone: "dim" as const },
+      { text: "  verify: passed (1.42s)", tone: "emerald" as const },
+      { text: "  ui-kit: remote tree matches (skipping force-push)", tone: "teal" as const },
+      { text: "✓ Converged (exit 0)", tone: "emerald" as const },
+    ],
   },
 ];
 
@@ -45,8 +219,6 @@ const HERO_STATUS_JSON = `[
     "ref": "main",
     "state": "diverged",
     "resolvedVia": "remote-cache",
-    "upstreamCommit": "f8e9d0a1b2c3",
-    "lockedCommit": "a1b2c3d4e5f6",
     "localEdits": ["Composer.tsx"],
     "upstreamUpdates": ["Composer.tsx", "theme.ts"],
     "forked": ["theme.ts"],
@@ -67,8 +239,7 @@ const HERO_RECONCILE_JSON = `{
     {
       "name": "ui-kit",
       "action": "merged-and-pushed",
-      "branch": "graft/reconcile/ui-kit",
-      "prUrl": "https://github.com/acme/design-system/pull/new/graft%2Freconcile%2Fui-kit"
+      "branch": "graft/reconcile/ui-kit"
     }
   ]
 }`;
@@ -76,8 +247,8 @@ const HERO_RECONCILE_JSON = `{
 const RAW_WORKFLOWS = [
   {
     id: "cli",
-    label: "CLI Workflow",
-    subtitle: "Network-first add, 3-way merge pull, worktree PR push & optional <50ms local watch",
+    label: "CLI",
+    subtitle: "Network-first add, 3-way merge pull, worktree PR push & optional <50ms watch",
     lang: "bash",
     docsHref: "/docs/reference/cli",
     code: `# 1. Mount a folder straight from any Git host (no local clone needed)
@@ -88,30 +259,23 @@ graft add ui-kit \\
   --exclude "**/*.{test,spec}.*" \\
   --fork "theme.ts"
 
-# 2. Pull upstream updates safely (real Git 3-way merge when both sides changed)
+# 2. Pull upstream updates with real Git 3-way merge
 graft pull
 
-# 3. Fixed a bug locally? Push a clean PR branch straight back upstream!
+# 3. Push local fixes back upstream as an isolated PR branch
 graft push ui-kit --branch graft/fix-composer --commit "fix(ui): keyboard" --remote
 
-# 4. Optional: link local checkout once per machine for <50ms zero-symlink watch
+# 4. Optional: link local checkout once per machine for <50ms watch
 graft link acme/design-system ~/code/design-system
 graft watch`,
   },
   {
     id: "ts",
-    label: "TypeScript / ESM API",
-    subtitle: "graft-sync — zero runtime dependencies, full TypeScript declarations",
+    label: "TypeScript API",
+    subtitle: "graft-sync — pure ESM, zero dependencies, strict TypeScript declarations",
     lang: "typescript",
     docsHref: "/docs/reference/api",
-    code: `import {
-  addMount,
-  pullMount,
-  pushMount,
-  reconcileMounts,
-  checkMounts,
-  watchMounts,
-} from "graft-sync";
+    code: `import { addMount, pushMount, reconcileMounts } from "graft-sync";
 
 addMount(cwd, {
   name: "ui-kit",
@@ -134,8 +298,8 @@ console.log(rec.exitCode, rec.pushedUpstream);`,
   },
   {
     id: "ci",
-    label: "Autonomous CI Action",
-    subtitle: "Bidirectional sync on a cron or dispatch — verifies tests BEFORE pushing upstream",
+    label: "GitHub Action",
+    subtitle: "Autonomous bidirectional sync — verifies tests before pushing upstream",
     lang: "yaml",
     docsHref: "/docs/guides/workflows-and-agents",
     code: `name: Graft Reconcile
@@ -163,17 +327,16 @@ jobs:
   },
   {
     id: "agent",
-    label: "AI Coding Agents",
+    label: "AI Agents",
     subtitle: "Built-in @graft-source provenance headers + deterministic --json & exit codes",
-    lang: "typescript",
+    lang: "tsx",
     docsHref: "/docs/skill",
     code: `// @graft-source acme/design-system:packages/ui/src/Composer.tsx@f8e9d0a
-// Synced by graft. Edit upstream or run \`graft push\` to send local fixes upstream.
+// Synced by graft. Edit upstream or run \`graft push\`.
 "use client";
 
 export function Composer({ placeholder = "Message..." }: ComposerProps) {
-  // Any coding agent (Claude Code, Codex, Cursor, Antigravity) immediately sees
-  // where the master lives, preserves prologues like "use client", and can run:
+  // Coding agents immediately see where the master lives and can run:
   //   graft status --json
   //   graft push ui-kit --branch graft/fix-composer --commit "fix: ..." --remote
 }`,
@@ -181,14 +344,14 @@ export function Composer({ placeholder = "Message..." }: ComposerProps) {
 ];
 
 const COMPARISON_ROWS = [
-  { name: "Monorepo", network: "Yes", realFiles: "Yes", merge: "N/A", biPush: "Yes", forks: "Hard", watch: "Yes", provenance: "No", lockIn: "No" },
-  { name: "Private npm", network: "Tokens", realFiles: "No (node_modules)", merge: "No", biPush: "Hard", forks: "No", watch: "Slow", provenance: "No", lockIn: "No" },
-  { name: "DIY bash / rsync", network: "Rarely", realFiles: "Yes", merge: "No (overwrites)", biPush: "Fragile", forks: "No", watch: "Hacky", provenance: "No", lockIn: "Yes" },
-  { name: "git submodule", network: "Yes", realFiles: "Awkward", merge: "Painful", biPush: "Awkward", forks: "No", watch: "No", provenance: "No", lockIn: "No" },
-  { name: "git subtree", network: "Yes", realFiles: "Yes", merge: "Yes", biPush: "Clunky history", forks: "No", watch: "No", provenance: "No", lockIn: "Yes" },
-  { name: "vendir / shadcn", network: "Yes", realFiles: "Yes", merge: "No (1-way)", biPush: "No", forks: "No", watch: "No", provenance: "No", lockIn: "Yes" },
-  { name: "Copybara", network: "Heavy infra", realFiles: "Yes", merge: "Limited", biPush: "Complex", forks: "No", watch: "No", provenance: "No", lockIn: "Yes" },
-  { name: "graft", network: "Yes (Any Git)", realFiles: "Yes", merge: "Real 3-way", biPush: "PR worktree", forks: "Yes (--fork)", watch: "<50ms opt.", provenance: "@graft-source", lockIn: "Zero lock-in", highlight: true },
+  { name: "Monorepo", network: "Yes", realFiles: "Yes", merge: "N/A", biPush: "Yes", forks: "Hard", watch: "Yes", lockIn: "No" },
+  { name: "Private npm", network: "Tokens", realFiles: "No", merge: "No", biPush: "Hard", forks: "No", watch: "Slow", lockIn: "No" },
+  { name: "DIY rsync", network: "Rarely", realFiles: "Yes", merge: "No", biPush: "Fragile", forks: "No", watch: "Hacky", lockIn: "Yes" },
+  { name: "git submodule", network: "Yes", realFiles: "Awkward", merge: "Painful", biPush: "Awkward", forks: "No", watch: "No", lockIn: "No" },
+  { name: "git subtree", network: "Yes", realFiles: "Yes", merge: "Yes", biPush: "Clunky", forks: "No", watch: "No", lockIn: "Yes" },
+  { name: "vendir", network: "Yes", realFiles: "Yes", merge: "No", biPush: "No", forks: "No", watch: "No", lockIn: "Yes" },
+  { name: "Copybara", network: "Heavy infra", realFiles: "Yes", merge: "Limited", biPush: "Complex", forks: "No", watch: "No", lockIn: "Yes" },
+  { name: "graft", network: "Any Git", realFiles: "Yes", merge: "3-way", biPush: "PR worktree", forks: "--fork", watch: "<50ms opt.", lockIn: "Zero", highlight: true },
 ];
 
 export default async function HomePage() {
@@ -198,6 +361,23 @@ export default async function HomePage() {
       label: t.label,
       cmd: t.cmd,
       highlightedHtml: await highlightCode(t.cmd, t.lang),
+    })),
+  );
+
+  const simSteps: HighlightedSimStep[] = await Promise.all(
+    RAW_SIM_STEPS.map(async (s) => ({
+      id: s.id,
+      stepNum: s.stepNum,
+      label: s.label,
+      command: s.command,
+      statusTag: s.statusTag,
+      statusTone: s.statusTone,
+      summary: s.summary,
+      upstreamMeta: s.upstreamMeta,
+      consumerMeta: s.consumerMeta,
+      upstreamHtml: await highlightCode(s.upstreamCode, s.upstreamLang),
+      consumerHtml: await highlightCode(s.consumerCode, s.consumerLang),
+      terminalLines: s.terminalLines,
     })),
   );
 
@@ -219,52 +399,48 @@ export default async function HomePage() {
     <div className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--ink)]">
       <Navbar active="home" />
 
-      {/* Hero Section (solid surfaces, zero floating pills, zero gradient text) */}
-      <section className="grid-bg relative overflow-hidden pt-16 pb-20 sm:pt-24 sm:pb-24">
+      {/* Hero — Pure neutral canvas, generous whitespace, zero grid or pill slop */}
+      <section className="pt-20 pb-24 sm:pt-28 sm:pb-28">
         <div className="mx-auto max-w-6xl px-5 text-center sm:px-6">
-          <p className="m-0 font-mono text-sm text-emerald-400">
-            Network-first source sync · Zero dependencies · Any Git forge
-          </p>
-
-          <h1 className="mx-auto mt-4 max-w-4xl text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-white sm:text-5xl">
+          <h1 className="mx-auto max-w-4xl text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-[var(--ink)] sm:text-5xl">
             Share real source folders across Git repos.{" "}
-            <span className="text-emerald-400">No monorepos, no submodules.</span>
+            <span className="text-[var(--accent)]">No monorepos, no submodules.</span>
           </h1>
 
-          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-[var(--ink-muted)]">
-            Sync folders over HTTPS or SSH from{" "}
-            <span className="text-white">GitHub, GitLab, Bitbucket, Codeberg, Forgejo, Azure DevOps, or any Git server</span>{" "}
-            with zero local clone required. Real Git 3-way merges, worktree-isolated PR pushes,
-            intentional per-file forks, and built-in AI-agent provenance.
+          <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-[var(--ink-muted)]">
+            Sync source code over HTTPS or SSH from GitHub, GitLab, Bitbucket, Codeberg, Forgejo,
+            Azure DevOps, or any Git server — with zero local clone required, real Git 3-way merge,
+            and worktree-isolated PR pushes.
           </p>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <Link
               href="/docs/getting-started/quickstart"
-              className="rounded-lg bg-emerald-400 px-5 py-2.5 text-sm font-semibold text-[#05120d] no-underline transition-colors hover:bg-emerald-300"
+              className="rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-cta-ink)] no-underline transition-colors hover:bg-[var(--accent-hover)]"
             >
-              Get Started (2 Min)
+              Get Started
             </Link>
             <a
               href={assetPath("/llms.txt")}
-              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-5 py-2.5 font-mono text-sm font-medium text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
+              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-5 py-2.5 font-mono text-sm font-medium text-[var(--ink)] no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
-              Agent Guide (/llms.txt)
+              /llms.txt
             </a>
             <Link
               href="/docs/reference/cli"
-              className="rounded-lg border border-[var(--hairline)] px-4 py-2.5 text-sm text-[var(--ink-muted)] no-underline transition-colors hover:border-[var(--hairline-strong)] hover:text-white"
+              className="rounded-lg border border-[var(--hairline)] px-4 py-2.5 text-sm text-[var(--ink-muted)] no-underline transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)]"
             >
               CLI Reference
             </Link>
           </div>
 
-          <div className="mt-10">
+          <div className="mt-12">
             <InstallSwitcher tabs={installTabs} />
           </div>
 
-          <div className="mt-12">
+          <div className="mt-16">
             <SyncSurfaceShowcase
+              steps={simSteps}
               jsonStatusHtml={jsonStatusHtml}
               jsonReconcileHtml={jsonReconcileHtml}
             />
@@ -272,60 +448,50 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* Measured Benchmarks + Engineering Architecture (single divided surface, no box clutter) */}
-      <section className="border-t border-[var(--hairline)] py-20">
+      {/* Editorial Metrics + Architecture (no boxed KPI cards, no repetitive eyebrow kickers) */}
+      <section className="border-t border-[var(--hairline)] py-24 sm:py-28">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
-          <div className="surface-panel grid grid-cols-2 divide-y divide-[var(--hairline)] overflow-hidden rounded-xl sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="grid grid-cols-2 gap-y-8 border-b border-[var(--hairline)] pb-14 sm:grid-cols-4 sm:gap-x-8">
             {[
               { value: "0 deps", label: "Pure ESM · Node 20+ & Bun" },
               { value: "~414 ms", label: "graft add on 1,000 files" },
-              { value: "~216 ms", label: "1,000-file SHA-256 audit" },
-              { value: "6 / 6 CI", label: "Linux, macOS, Windows & Bun" },
+              { value: "~216 ms", label: "1,000-file SHA-256 check" },
+              { value: "6 / 6 CI", label: "Linux, macOS, Windows, Bun" },
             ].map((stat) => (
-              <div key={stat.label} className="px-5 py-5">
-                <div className="text-2xl font-bold tracking-tight text-white">{stat.value}</div>
-                <div className="mt-1 text-sm text-[var(--ink-muted)]">{stat.label}</div>
+              <div key={stat.label}>
+                <div className="font-mono text-2xl font-bold tracking-tight text-[var(--ink)]">{stat.value}</div>
+                <div className="mt-1.5 text-sm text-[var(--ink-muted)]">{stat.label}</div>
               </div>
             ))}
           </div>
 
           <div className="mt-16">
-            <p className="m-0 font-mono text-sm text-emerald-400">
-              Engineered for real teams &amp; coding agents
-            </p>
-            <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
-              Ordinary committed files. Extraordinary Git plumbing underneath.
+            <h2 className="m-0 text-2xl font-bold tracking-tight text-[var(--ink)]">
+              Ordinary committed files. Real Git plumbing underneath.
             </h2>
 
-            <div className="mt-8 grid gap-x-10 gap-y-8 border-t border-[var(--hairline)] pt-8 md:grid-cols-2">
+            <div className="mt-10 grid gap-x-12 gap-y-10 md:grid-cols-2">
               {[
                 {
-                  title: "Network-first bare blobless cache",
-                  meta: "Zero local clone",
-                  body: "Clones --bare --filter=blob:none into ~/.cache/graft and reads directly from Git trees. Unused 4 MB assets elsewhere in upstream are never fetched. Automatically falls back on legacy non-filter servers.",
+                  title: "Bare blobless remote cache",
+                  body: "Clones --bare --filter=blob:none and reads directly from Git trees. Unused assets elsewhere in upstream are never fetched, with automatic fallback on legacy servers.",
                 },
                 {
-                  title: "Real Git 3-way merge + deep ancestor recovery",
-                  meta: "Zero silent overwrites",
-                  body: "When both repos edit a file, graft locates the true common ancestor (even 100+ commits behind a shallow cache) and runs git merge-file. Preserves CRLF, UTF-8 BOM, and POSIX +x permissions.",
+                  title: "Real 3-way merge + deep ancestor recovery",
+                  body: "Fetches the exact common ancestor commit even 100+ commits behind a shallow cache and runs git merge-file, preserving CRLF, UTF-8 BOM, and POSIX +x permissions.",
                 },
                 {
-                  title: "Worktree-isolated PR pushes & intentional forks",
-                  meta: "Bidirectional",
-                  body: "Push consumer bugfixes upstream via an ephemeral sparse worktree with @graft-source headers cleanly stripped. Mark product overrides with --fork so they stay green in CI and never leak upstream.",
+                  title: "Worktree-isolated PRs & intentional forks",
+                  body: "Pushes local bugfixes upstream via an ephemeral sparse worktree with headers stripped. Mark product overrides with --fork so they stay green in CI and never leak upstream.",
                 },
                 {
-                  title: "Zero symlinks, zero lock-in, <50ms local watch",
-                  meta: "Metro / Next / Xcode safe",
-                  body: "Grafted files are ordinary source files. Delete graft tomorrow and every app still builds. Optional `graft link` + `graft watch` (or `--poll` in Docker/WSL2) mirrors local edits atomically.",
+                  title: "Zero symlinks, zero lock-in, optional watch",
+                  body: "Delete graft tomorrow and every repo still builds unchanged. Link a local checkout once per machine for <50ms atomic watch (safe for Expo, Metro, Next.js, Xcode, Docker).",
                 },
               ].map((item) => (
-                <div key={item.title}>
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="m-0 text-base font-semibold text-white">{item.title}</h3>
-                    <span className="font-mono text-sm text-emerald-400">{item.meta}</span>
-                  </div>
-                  <p className="mt-2 mb-0 text-base leading-relaxed text-[var(--ink-muted)]">{item.body}</p>
+                <div key={item.title} className="border-t border-[var(--hairline)] pt-5">
+                  <h3 className="m-0 text-base font-semibold text-[var(--ink)]">{item.title}</h3>
+                  <p className="mt-2.5 mb-0 text-base leading-relaxed text-[var(--ink-muted)]">{item.body}</p>
                 </div>
               ))}
             </div>
@@ -333,25 +499,24 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* Interactive Multi-Forge Generator */}
-      <section className="border-t border-[var(--hairline)] bg-[#0b100e] py-20">
+      {/* Multi-Forge Generator */}
+      <section className="border-t border-[var(--hairline)] bg-[var(--bg-subtle)] py-24 sm:py-28">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
-          <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
             <div>
-              <p className="m-0 font-mono text-sm text-teal-400">Zero GitHub lock-in</p>
-              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
-                Interactive Multi-Forge Config &amp; PR URL Generator
+              <h2 className="m-0 text-2xl font-bold tracking-tight text-[var(--ink)]">
+                Works on any Git forge
               </h2>
-              <p className="mt-2 max-w-2xl text-base text-[var(--ink-muted)]">
-                Pick your Git forge — every URL normalizes across HTTPS and SSH, strips embedded tokens,
-                routes cleanly through corporate <code className="font-mono text-sm text-emerald-300">HTTP_PROXY</code>, and is verified live in CI.
+              <p className="mt-2.5 mb-0 max-w-2xl text-base text-[var(--ink-muted)]">
+                Normalizes HTTPS and SSH keys, strips embedded tokens, routes through corporate{" "}
+                <code className="font-mono text-sm text-[var(--ink)]">HTTP_PROXY</code>, and is tested live in CI.
               </p>
             </div>
             <Link
               href="/docs/guides/multi-forge"
-              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-4 py-2 text-sm font-medium text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
+              className="text-sm font-medium text-[var(--accent-ink)] no-underline hover:underline"
             >
-              Multi-Forge Docs →
+              Multi-forge guide →
             </Link>
           </div>
 
@@ -359,13 +524,12 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* Workflows & API Showcase */}
-      <section className="border-t border-[var(--hairline)] py-20">
+      {/* Workflows & API */}
+      <section className="border-t border-[var(--hairline)] py-24 sm:py-28">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
-          <div className="mb-8">
-            <p className="m-0 font-mono text-sm text-emerald-400">CLI, TypeScript API, CI &amp; Agents</p>
-            <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
-              Fits into every developer loop and autonomous pipeline.
+          <div className="mb-10">
+            <h2 className="m-0 text-2xl font-bold tracking-tight text-[var(--ink)]">
+              CLI, TypeScript API, CI &amp; AI Agents
             </h2>
           </div>
 
@@ -374,18 +538,15 @@ export default async function HomePage() {
       </section>
 
       {/* Comparison Matrix */}
-      <section className="border-t border-[var(--hairline)] bg-[#0b100e] py-20">
+      <section className="border-t border-[var(--hairline)] bg-[var(--bg-subtle)] py-24 sm:py-28">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
-          <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p className="m-0 font-mono text-sm text-emerald-400">Honest comparison</p>
-              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
-                How Graft compares to existing approaches
-              </h2>
-            </div>
+          <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
+            <h2 className="m-0 text-2xl font-bold tracking-tight text-[var(--ink)]">
+              How Graft compares
+            </h2>
             <Link
               href="/docs/faq"
-              className="text-sm font-medium text-emerald-300 no-underline hover:text-emerald-200"
+              className="text-sm font-medium text-[var(--accent-ink)] no-underline hover:underline"
             >
               Read full FAQ &amp; trade-offs →
             </Link>
@@ -396,15 +557,14 @@ export default async function HomePage() {
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-sm text-[var(--ink-muted)]">
-                    <th className="px-4 py-3.5 font-semibold text-white">Approach</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Over Network</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Real Files</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">3-Way Merge</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Bidirectional PR</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Per-File Forks</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Local Watch</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">AI Provenance</th>
-                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Zero Lock-In</th>
+                    <th className="px-4 py-3.5 font-semibold text-[var(--ink)]">Approach</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">Network</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">Real Files</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">3-Way Merge</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">PR Push</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">Forks</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">Watch</th>
+                    <th className="px-4 py-3.5 font-medium whitespace-nowrap">Lock-In</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--hairline)]">
@@ -413,21 +573,20 @@ export default async function HomePage() {
                       key={row.name}
                       className={
                         row.highlight
-                          ? "bg-emerald-400/[0.08] font-medium text-white"
-                          : "text-[var(--ink-muted)] hover:bg-white/[0.02]"
+                          ? "bg-[var(--accent-soft)] font-medium text-[var(--ink)]"
+                          : "text-[var(--ink-muted)]"
                       }
                     >
-                      <td className="px-4 py-3 font-semibold whitespace-nowrap text-white">
-                        {row.highlight ? <span className="text-emerald-300">{row.name}</span> : row.name}
+                      <td className="px-4 py-3.5 font-semibold whitespace-nowrap text-[var(--ink)]">
+                        {row.highlight ? <span className="text-[var(--accent-ink)]">{row.name}</span> : row.name}
                       </td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.network}</td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.realFiles}</td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.merge}</td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.biPush}</td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.forks}</td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.watch}</td>
-                      <td className="px-3.5 py-3 font-mono whitespace-nowrap">{row.provenance}</td>
-                      <td className="px-3.5 py-3 whitespace-nowrap">{row.lockIn}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.network}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.realFiles}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.merge}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.biPush}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.forks}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.watch}</td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">{row.lockIn}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -438,34 +597,34 @@ export default async function HomePage() {
       </section>
 
       {/* Bottom CTA */}
-      <section className="border-t border-[var(--hairline)] py-20">
+      <section className="border-t border-[var(--hairline)] py-24 sm:py-28">
         <div className="mx-auto max-w-4xl px-5 text-center sm:px-6">
-          <h2 className="text-4xl font-bold tracking-tight text-white">
+          <h2 className="text-4xl font-bold tracking-tight text-[var(--ink)]">
             Share code across repos in 60 seconds.
           </h2>
-          <p className="mx-auto mt-3 max-w-xl text-base text-[var(--ink-muted)]">
-            118 unit, chaos, security, and live multi-forge simulation tests verified on Ubuntu, macOS, Windows, Node 20/22, and Bun.
+          <p className="mx-auto mt-4 max-w-xl text-base text-[var(--ink-muted)]">
+            118 unit, security, and live multi-forge simulation tests verified on Linux, macOS, Windows, Node 20/22, and Bun.
           </p>
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Link
               href="/docs/getting-started/quickstart"
-              className="rounded-lg bg-emerald-400 px-5 py-2.5 text-sm font-semibold text-[#05120d] no-underline transition-colors hover:bg-emerald-300"
+              className="rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-[var(--accent-cta-ink)] no-underline transition-colors hover:bg-[var(--accent-hover)]"
             >
               Read Quickstart
             </Link>
             <Link
               href="/docs"
-              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-5 py-2.5 text-sm font-medium text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
+              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-5 py-2.5 text-sm font-medium text-[var(--ink)] no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
-              Browse Documentation
+              Documentation
             </Link>
             <a
               href="https://github.com/gwendall/graft"
               target="_blank"
               rel="noreferrer"
-              className="rounded-lg border border-[var(--hairline)] px-5 py-2.5 text-sm text-[var(--ink-muted)] no-underline transition-colors hover:border-[var(--hairline-strong)] hover:text-white"
+              className="rounded-lg border border-[var(--hairline)] px-5 py-2.5 text-sm text-[var(--ink-muted)] no-underline transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)]"
             >
-              Star on GitHub ↗
+              GitHub ↗
             </a>
           </div>
         </div>
@@ -476,19 +635,19 @@ export default async function HomePage() {
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 text-sm text-[var(--ink-dim)] sm:flex-row sm:px-6">
           <div className="flex items-center gap-2.5">
             <GraftLogo className="h-5 w-5" />
-            <span>Graft · MIT License · Zero runtime dependencies</span>
+            <span>Graft · MIT License · Zero dependencies</span>
           </div>
           <div className="flex flex-wrap items-center gap-5">
-            <Link href="/docs" className="no-underline hover:text-white">Docs</Link>
-            <Link href="/docs/reference/cli" className="no-underline hover:text-white">CLI</Link>
-            <Link href="/docs/guides/security" className="no-underline hover:text-white">Security</Link>
-            <a href={assetPath("/llms.txt")} className="font-mono no-underline hover:text-white">llms.txt</a>
-            <a href={assetPath("/skill.md")} className="font-mono no-underline hover:text-white">skill.md</a>
+            <Link href="/docs" className="no-underline hover:text-[var(--ink)]">Docs</Link>
+            <Link href="/docs/reference/cli" className="no-underline hover:text-[var(--ink)]">CLI</Link>
+            <Link href="/docs/guides/security" className="no-underline hover:text-[var(--ink)]">Security</Link>
+            <a href={assetPath("/llms.txt")} className="font-mono no-underline hover:text-[var(--ink)]">llms.txt</a>
+            <a href={assetPath("/skill.md")} className="font-mono no-underline hover:text-[var(--ink)]">skill.md</a>
             <a
               href="https://github.com/gwendall/graft"
               target="_blank"
               rel="noreferrer"
-              className="no-underline hover:text-white"
+              className="no-underline hover:text-[var(--ink)]"
             >
               GitHub ↗
             </a>
