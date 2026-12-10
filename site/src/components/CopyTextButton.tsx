@@ -32,6 +32,7 @@ export function CopyTextButton({
     <button
       type="button"
       onClick={onCopy}
+      aria-live="polite"
       className={`cursor-pointer rounded-lg border px-3 py-1 text-sm font-medium transition-colors ${
         copied
           ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"

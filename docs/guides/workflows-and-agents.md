@@ -17,7 +17,7 @@ For each mount, `graft` resolves the upstream repository in this deterministic o
 5. Bare blobless remote Git cache: `~/.cache/graft/repos/<hash>`
 
 ```bash
-# Link once on your laptop — works across every consumer repo that mounts this upstream!
+# Link once on your laptop: works across every consumer repo that mounts this upstream!
 graft link acme/design-system ~/code/design-system
 graft links
 ```

@@ -78,7 +78,7 @@ Autonomous bidirectional sync designed for CI schedules and AI agents: inspects 
 ### `graft status` / `graft check` / `graft doctor`
 
 - `graft status [name]`: compact human-readable table showing each mount's state (`in-sync`, `behind`, `local-edits`, `diverged`, `forked`, `conflicted`, `local-clean`), resolution source, and file counts. Add `--fetch` to check live remote heads.
-- `graft check [name]`: CI drift gate — exits `0` when all mounts are in-sync (ignoring `--fork` files), exits `1` on drift or conflicts.
+- `graft check [name]`: CI drift gate that exits `0` when all mounts are in-sync (ignoring `--fork` files) and `1` on drift or conflicts.
 - `graft doctor`: full workspace health audit (manifest validity, links, cache health, symlink checks, upstream reachability).
 
 ### `graft watch [name]`
@@ -105,7 +105,7 @@ Inspects or prunes the bare blobless remote Git cache under `~/.cache/graft`.
 
 ### `graft remove <name>`
 
-Removes a mount from `graft.json` and `.graft.local.json`. Pass `--delete-files` to also remove the synced directory (default keeps your committed files intact — zero lock-in).
+Removes a mount from `graft.json` and `.graft.local.json`. Pass `--delete-files` to also remove the synced directory (default keeps your committed files intact for zero lock-in).
 
 ## Deterministic Exit Codes
 

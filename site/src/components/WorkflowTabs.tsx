@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { CopyTextButton } from "@/components/CopyTextButton";
+import { handleTablistKeyDown } from "@/lib/keyboard";
 
 export interface HighlightedWorkflowTab {
   id: string;
@@ -22,7 +23,7 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
       {/* Real integrated underline tab bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[var(--code-header)] px-4">
         <div role="tablist" aria-label="Workflow examples" className="flex items-center gap-1 overflow-x-auto">
-          {tabs.map((tab) => {
+          {tabs.map((tab, idx) => {
             const isActive = tab.id === active.id;
             return (
               <button
@@ -30,7 +31,11 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 onClick={() => setActiveId(tab.id)}
+                onKeyDown={(e) =>
+                  handleTablistKeyDown(e, idx, tabs.length, (next) => setActiveId(tabs[next].id))
+                }
                 className={`-mb-px cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                   isActive
                     ? "border-emerald-400 text-white"

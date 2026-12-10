@@ -69,7 +69,7 @@ When you run `graft push <mount> --branch graft/fix --commit "..." --remote`:
 | TS, JS, TSX, JSX, Swift, Rust, Go, Java, Kotlin, C/C++, Dart, Zig, Prisma, JSONC | `// ...` | `'use client'`, `'use server'`, `/// <reference>`, `//go:build`, `// @flow`, `@jest-environment` |
 | Python, Shell, Ruby, YAML, TOML, GraphQL | `# ...` | `#!/usr/bin/env ...`, `# -*- coding: utf-8 -*-` (PEP 263) |
 | CSS, SCSS, Less | `/* ... */` | `@charset "..."` |
-| SQL, Lua | `-- ...` | — |
+| SQL, Lua | `-- ...` | None |
 | HTML, XML, SVG, Markdown, Vue, Svelte | `<!-- ... -->` | YAML frontmatter (`---`), `<?xml ...?>`, `<!DOCTYPE ...>` |
 | MDX | `{/* ... */}` | YAML frontmatter |
 | `.json`, empty files, binary / non-UTF-8 files | *Untouched* | UTF-8 BOM preserved verbatim |

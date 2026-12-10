@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CopyTextButton } from "@/components/CopyTextButton";
+import { handleTablistKeyDown } from "@/lib/keyboard";
 
 interface ForgePreset {
   id: string;
@@ -132,7 +133,7 @@ export function MultiForgePlayground() {
           aria-label="Git forge"
           className="flex items-center gap-1 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4"
         >
-          {FORGE_PRESETS.map((preset) => {
+          {FORGE_PRESETS.map((preset, idx) => {
             const active = preset.id === forge.id;
             return (
               <button
@@ -140,7 +141,11 @@ export function MultiForgePlayground() {
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 onClick={() => setForgeId(preset.id)}
+                onKeyDown={(e) =>
+                  handleTablistKeyDown(e, idx, FORGE_PRESETS.length, (next) => setForgeId(FORGE_PRESETS[next].id))
+                }
                 className={`-mb-px cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                   active
                     ? "border-[var(--accent)] text-[var(--ink)]"
@@ -185,6 +190,7 @@ export function MultiForgePlayground() {
           <div className="flex items-end">
             <button
               type="button"
+              aria-pressed={withFork}
               onClick={() => setWithFork((v) => !v)}
               className={`flex w-full cursor-pointer items-center justify-between rounded-lg border px-3 py-2 font-mono text-sm transition-colors ${
                 withFork

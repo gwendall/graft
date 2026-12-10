@@ -1,23 +1,23 @@
 # Multi-Forge Support & Enterprise Networks
 
-`graft` has **zero GitHub lock-in**. Under the hood, it speaks standard Git over HTTPS and SSH — meaning it works identically across every major hosted forge, self-hosted Git instance, reverse proxy, and corporate `HTTP_PROXY`.
+`graft` has **zero GitHub lock-in**. Under the hood, it speaks standard Git over HTTPS and SSH, so it works identically across every major hosted forge, self-hosted Git instance, reverse proxy, and corporate `HTTP_PROXY`.
 
 ## Supported Forges Matrix
 
 | Forge / Host | Shorthand (`--repo`) | Full HTTPS / SSH / SCP URLs | Auto PR / MR Link |
 |---|---|---|---|
 | **GitHub** | `owner/repo` or `github:owner/repo` | `https://github.com/owner/repo.git`, `git@github.com:owner/repo.git` | `/pull/new/<branch>` |
-| **GitHub Enterprise** | — | `https://github.corp.internal/org/repo.git`, `git@github.corp.internal:org/repo.git` | `/pull/new/<branch>` |
+| **GitHub Enterprise** | - | `https://github.corp.internal/org/repo.git`, `git@github.corp.internal:org/repo.git` | `/pull/new/<branch>` |
 | **GitLab Cloud** | `gitlab:group/sub/repo` | `https://gitlab.com/a/b/c/repo.git`, `git@gitlab.com:a/b/c/repo.git` | `/-/merge_requests/new` |
-| **Self-Hosted GitLab** | — | `https://gitlab.internal:8443/team/sub/repo.git`, `ssh://git@gitlab.internal:2222/...` | `/-/merge_requests/new` |
+| **Self-Hosted GitLab** | - | `https://gitlab.internal:8443/team/sub/repo.git`, `ssh://git@gitlab.internal:2222/...` | `/-/merge_requests/new` |
 | **Bitbucket Cloud** | `bitbucket:workspace/repo` | `https://bitbucket.org/ws/repo.git`, `git@bitbucket.org:ws/repo.git` | `/pull-requests/new` |
-| **Bitbucket Server / DC** | — | `https://bitbucket.corp.io/scm/PROJ/repo.git`, `ssh://git@bitbucket.corp.io:7999/PROJ/repo.git` | `/projects/<PROJ>/repos/<repo>/pull-requests` |
+| **Bitbucket Server / DC** | - | `https://bitbucket.corp.io/scm/PROJ/repo.git`, `ssh://git@bitbucket.corp.io:7999/PROJ/repo.git` | `/projects/<PROJ>/repos/<repo>/pull-requests` |
 | **Codeberg** | `codeberg:org/repo` | `https://codeberg.org/org/repo.git`, `git@codeberg.org:org/repo.git` | `/compare/<branch>` |
-| **Gitea & Forgejo** | — | `https://forgejo.internal/git-forge/org/repo.git` (including reverse-proxy subpaths) | `/compare/<branch>` |
+| **Gitea & Forgejo** | - | `https://forgejo.internal/git-forge/org/repo.git` (including reverse-proxy subpaths) | `/compare/<branch>` |
 | **Azure DevOps** | `azure:org/project/repo` | `https://dev.azure.com/org/proj/_git/repo`, `git@ssh.dev.azure.com:v3/org/proj/repo`, `*.visualstudio.com` | `/pullrequestcreate` |
-| **AWS CodeCommit** | — | `https://git-codecommit.us-east-1.amazonaws.com/v1/repos/my-repo`, `ssh://APKAI...@git-codecommit...` | — |
-| **SourceHut** | `srht:~user/repo` or `sourcehut:~user/repo` | `https://git.sr.ht/~user/repo`, `git@git.sr.ht:~user/repo` | — |
-| **Self-Hosted / Gitolite** | — | Any `https://`, `http://`, `ssh://`, or `user@host:path` remote | — |
+| **AWS CodeCommit** | - | `https://git-codecommit.us-east-1.amazonaws.com/v1/repos/my-repo`, `ssh://APKAI...@git-codecommit...` | - |
+| **SourceHut** | `srht:~user/repo` or `sourcehut:~user/repo` | `https://git.sr.ht/~user/repo`, `git@git.sr.ht:~user/repo` | - |
+| **Self-Hosted / Gitolite** | - | Any `https://`, `http://`, `ssh://`, or `user@host:path` remote | - |
 
 ## Seamless HTTPS ↔ SSH Normalization
 

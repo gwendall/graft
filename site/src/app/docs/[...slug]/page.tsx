@@ -33,8 +33,8 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
 
       <div className="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-5 py-12 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_230px]">
         {/* Left Sidebar */}
-        <aside className="hidden lg:block">
-          <div className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-6 overflow-y-auto pr-3">
+        <aside aria-label="Documentation navigation" className="hidden lg:block">
+          <nav className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-6 overflow-y-auto pr-3">
             {DOC_SECTIONS.map((section) => (
               <div key={section.title}>
                 <div className="mb-2 text-sm font-semibold text-[var(--ink-dim)]">
@@ -47,6 +47,7 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
                       <li key={item.href}>
                         <Link
                           href={item.href}
+                          aria-current={active ? "page" : undefined}
                           className={`block rounded-lg px-3 py-1.5 text-sm no-underline transition-colors ${
                             active
                               ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent-ink)]"
@@ -61,10 +62,11 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
                 </ul>
               </div>
             ))}
-          </div>
+          </nav>
         </aside>
 
         {/* Main Content */}
+        <main id="main-content" tabIndex={-1} className="min-w-0 outline-none">
         <article className="min-w-0">
           <MobileDocsNav
             sections={DOC_SECTIONS}
@@ -127,9 +129,10 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
             )}
           </div>
         </article>
+        </main>
 
         {/* Right On-Page TOC */}
-        <aside className="hidden xl:block">
+        <aside aria-label="On this page" className="hidden xl:block">
           <div className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-2.5 overflow-y-auto border-l border-[var(--hairline)] pr-2 pl-4">
             <div className="text-sm font-semibold text-[var(--ink-dim)]">On This Page</div>
             <ul className="space-y-2 text-sm">

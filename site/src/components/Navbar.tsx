@@ -6,6 +6,9 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 export function Navbar({ active }: { active?: "home" | "docs" }) {
   return (
     <header className="sticky top-0 z-40 border-b border-[var(--hairline)] bg-[var(--nav-bg)] backdrop-blur-md">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-6">
         <Link href="/" className="flex shrink-0 items-center gap-2.5 text-[var(--ink)] no-underline">
           <GraftLogo className="h-7 w-7" />
@@ -13,7 +16,7 @@ export function Navbar({ active }: { active?: "home" | "docs" }) {
           <span className="hidden font-mono text-sm text-[var(--ink-dim)] sm:inline">v0.4.0</span>
         </Link>
 
-        <nav className="flex items-center gap-1 text-sm sm:gap-2">
+        <nav aria-label="Primary" className="flex items-center gap-1 text-sm sm:gap-2">
           <Link
             href="/#playground"
             className="hidden rounded-lg px-3 py-1.5 text-[var(--ink-muted)] no-underline transition-colors hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)] md:inline-flex"

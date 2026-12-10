@@ -14,13 +14,13 @@ export default function DocsIndexPage() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <Navbar active="docs" />
 
-      <main className="mx-auto max-w-5xl px-5 py-16 sm:px-6 sm:py-20">
+      <main id="main-content" tabIndex={-1} className="mx-auto max-w-5xl px-5 py-16 outline-none sm:px-6 sm:py-20">
         <div className="mb-14">
           <h1 className="m-0 text-4xl font-bold tracking-tight text-[var(--ink)]">
             Documentation
           </h1>
           <p className="mt-3 max-w-2xl text-base leading-relaxed text-[var(--ink-muted)]">
-            Guides, multi-forge setup, CLI reference, and TypeScript API — or hand{" "}
+            Guides, multi-forge setup, CLI reference, and TypeScript API. Or hand{" "}
             <code className="font-mono text-sm text-[var(--ink)]">/llms.txt</code> directly to your AI coding agent.
           </p>
 
