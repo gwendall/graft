@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+.graft.local.json
+site/.next/
+site/out/
+*.tsbuildinfo
+site/public/llms.txt
+site/public/skill.md
+site/public/agents.md
+site/public/media/demo-workflow.gif
+site/public/media/demo-reconcile.gif

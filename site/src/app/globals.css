@@ -1,0 +1,290 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #070b0a;
+  --surface: #0e1513;
+  --surface-elevated: #141f1c;
+  --hairline: rgba(210, 255, 238, 0.085);
+  --hairline-strong: rgba(210, 255, 238, 0.16);
+  --ink: #f4fbf8;
+  --ink-muted: #9eb3aa;
+  --ink-dim: #6b8077;
+  --emerald: #34d399;
+  --mint: #2dd4bf;
+  --lime: #a3e635;
+  --amber: #fbbf24;
+  --rose: #fb7185;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.graft-gradient {
+  background: linear-gradient(135deg, #34d399 0%, #10b981 52%, #14b8a6 100%);
+}
+
+.graft-text {
+  background: linear-gradient(120deg, #a7f3d0 0%, #34d399 48%, #2dd4bf 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.glass-panel {
+  background: linear-gradient(180deg, rgba(20, 31, 28, 0.88) 0%, rgba(12, 19, 17, 0.84) 100%);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(18px);
+}
+
+.hero-aura {
+  background:
+    radial-gradient(64% 52% at 50% 0%, rgba(52, 211, 153, 0.18) 0%, rgba(20, 184, 166, 0.09) 48%, transparent 78%),
+    radial-gradient(38% 30% at 15% 14%, rgba(163, 230, 53, 0.09) 0%, transparent 70%),
+    radial-gradient(36% 30% at 85% 14%, rgba(45, 212, 191, 0.1) 0%, transparent 70%);
+}
+
+.grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(210, 255, 238, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(210, 255, 238, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Docs prose styling */
+.doc-prose {
+  color: #cfe0d9;
+  line-height: 1.72;
+  font-size: 0.975rem;
+}
+
+.doc-prose h1 {
+  font-size: 2.15rem;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  color: var(--ink);
+  margin: 0 0 1rem;
+  line-height: 1.18;
+}
+
+.doc-prose h2 {
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  margin: 2.25rem 0 0.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--hairline);
+  scroll-margin-top: 5.5rem;
+}
+
+.doc-prose h3 {
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: #e9f8f2;
+  margin: 1.5rem 0 0.5rem;
+  scroll-margin-top: 5.5rem;
+}
+
+.doc-prose p {
+  margin: 0.8rem 0;
+}
+
+.doc-prose ul,
+.doc-prose ol {
+  margin: 0.85rem 0;
+  padding-left: 1.4rem;
+}
+
+.doc-prose li {
+  margin: 0.35rem 0;
+}
+
+.doc-prose strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.doc-prose a {
+  color: #6ee7b7;
+  text-decoration: underline;
+  text-decoration-color: rgba(110, 231, 183, 0.35);
+  text-underline-offset: 3px;
+}
+
+.doc-prose a:hover {
+  color: #a7f3d0;
+  text-decoration-color: rgba(167, 243, 208, 0.65);
+}
+
+.doc-prose code {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  background: rgba(110, 231, 183, 0.08);
+  border: 1px solid rgba(110, 231, 183, 0.11);
+  padding: 0.12rem 0.38rem;
+  border-radius: 0.35rem;
+  color: #a7f3d0;
+}
+
+.doc-prose pre {
+  margin: 0;
+  padding: 1rem 1.2rem;
+  overflow-x: auto;
+  background: transparent;
+  border: none;
+  line-height: 1.62;
+  font-size: 0.85rem;
+}
+
+.doc-prose pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* Framed Shiki code blocks in Docs */
+.doc-code-frame {
+  margin: 1.15rem 0;
+  overflow: hidden;
+  border-radius: 0.85rem;
+  background: #060a09;
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.6);
+}
+
+.doc-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.48rem 0.9rem;
+  background: rgba(210, 255, 238, 0.03);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.doc-code-lang {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.doc-copy-btn {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--hairline);
+  border-radius: 0.45rem;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+  transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.doc-copy-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.11);
+  border-color: var(--hairline-strong);
+}
+
+.doc-copy-btn[data-copied="true"] {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+/* Shiki surfaces on Landing */
+.code-surface pre.shiki-pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.install-code-surface pre.shiki-pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+@keyframes panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.panel-enter {
+  animation: panel-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-enter {
+    animation: none;
+  }
+}
+
+.doc-prose blockquote {
+  margin: 1.15rem 0;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--emerald);
+  background: rgba(52, 211, 153, 0.08);
+  border-radius: 0 0.6rem 0.6rem 0;
+  color: #e4f5ee;
+}
+
+.doc-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.25rem 0;
+  font-size: 0.89rem;
+}
+
+.doc-prose th {
+  text-align: left;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--hairline-strong);
+  color: var(--ink);
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.doc-prose td {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--hairline);
+  vertical-align: top;
+}
+
+.doc-prose hr {
+  border: none;
+  border-top: 1px solid var(--hairline);
+  margin: 2rem 0;
+}
