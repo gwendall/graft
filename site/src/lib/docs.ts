@@ -130,6 +130,15 @@ const REPO_ROOT = resolve(process.cwd(), "..");
 const ALL_ITEMS = DOC_SECTIONS.flatMap((s) => s.items);
 const FILE_TO_HREF = new Map(ALL_ITEMS.map((i) => [i.repoFile.toLowerCase(), i.href]));
 
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&amp;/g, "&")
@@ -206,6 +215,11 @@ export async function getDocPage(slug: string[]): Promise<DocPage | null> {
       headings.push({ id, text: plain, level: depth });
     }
     return `<h${depth} id="${id}">${htmlText}</h${depth}>\n`;
+  };
+
+  renderer.codespan = ({ text }) => {
+    const cls = text.length > 26 ? ' class="code-wrap"' : "";
+    return `<code${cls}>${escapeHtml(text)}</code>`;
   };
 
   renderer.code = ({ text, lang }) => {
