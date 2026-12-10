@@ -219,24 +219,21 @@ export default async function HomePage() {
     <div className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--ink)]">
       <Navbar active="home" />
 
-      {/* Hero Section */}
-      <section className="hero-aura grid-bg relative overflow-hidden pt-14 pb-20 sm:pt-20 sm:pb-24">
+      {/* Hero Section (solid surfaces, zero floating pills, zero gradient text) */}
+      <section className="grid-bg relative overflow-hidden pt-16 pb-20 sm:pt-24 sm:pb-24">
         <div className="mx-auto max-w-6xl px-5 text-center sm:px-6">
-          <div className="mb-6 inline-flex max-w-full items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/[0.06] px-3.5 py-1 text-[11.5px] text-emerald-200 sm:text-[12.5px]">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--emerald)]" />
-            <span className="truncate">
-              Network-First Source Sync · Zero Deps · Any Git Forge
-            </span>
-          </div>
+          <p className="m-0 font-mono text-sm text-emerald-400">
+            Network-first source sync · Zero dependencies · Any Git forge
+          </p>
 
-          <h1 className="mx-auto max-w-4xl text-[38px] leading-[1.06] font-bold tracking-[-0.032em] text-white sm:text-[62px]">
+          <h1 className="mx-auto mt-4 max-w-4xl text-4xl leading-[1.08] font-bold tracking-[-0.03em] text-white sm:text-5xl">
             Share real source folders across Git repos.{" "}
-            <span className="graft-text">No monorepos, no submodules.</span>
+            <span className="text-emerald-400">No monorepos, no submodules.</span>
           </h1>
 
-          <p className="mx-auto mt-5 max-w-2xl text-[16px] leading-relaxed text-[var(--ink-muted)] sm:text-[18px]">
+          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-[var(--ink-muted)]">
             Sync folders over HTTPS or SSH from{" "}
-            <span className="text-white/95">GitHub, GitLab, Bitbucket, Codeberg, Forgejo, Azure DevOps, or any Git server</span>{" "}
+            <span className="text-white">GitHub, GitLab, Bitbucket, Codeberg, Forgejo, Azure DevOps, or any Git server</span>{" "}
             with zero local clone required. Real Git 3-way merges, worktree-isolated PR pushes,
             intentional per-file forks, and built-in AI-agent provenance.
           </p>
@@ -244,25 +241,25 @@ export default async function HomePage() {
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Link
               href="/docs/getting-started/quickstart"
-              className="graft-gradient rounded-full px-6 py-3 text-[14.5px] font-semibold text-[#04140e] no-underline shadow-lg shadow-emerald-500/25 transition hover:brightness-110"
+              className="rounded-lg bg-emerald-400 px-5 py-2.5 text-sm font-semibold text-[#05120d] no-underline transition-colors hover:bg-emerald-300"
             >
               Get Started (2 Min)
             </Link>
             <a
               href={assetPath("/llms.txt")}
-              className="rounded-full border border-[var(--hairline-strong)] bg-white/5 px-5 py-3 font-mono text-[13px] font-medium text-white no-underline transition hover:bg-white/10"
+              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-5 py-2.5 font-mono text-sm font-medium text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
               Agent Guide (/llms.txt)
             </a>
             <Link
               href="/docs/reference/cli"
-              className="rounded-full border border-[var(--hairline)] px-4 py-3 text-[13.5px] text-[var(--ink-muted)] no-underline transition hover:border-white/25 hover:text-white"
+              className="rounded-lg border border-[var(--hairline)] px-4 py-2.5 text-sm text-[var(--ink-muted)] no-underline transition-colors hover:border-[var(--hairline-strong)] hover:text-white"
             >
               CLI Reference
             </Link>
           </div>
 
-          <div className="mt-9">
+          <div className="mt-10">
             <InstallSwitcher tabs={installTabs} />
           </div>
 
@@ -275,62 +272,60 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* Measured Benchmarks + 4 Core Pillars */}
+      {/* Measured Benchmarks + Engineering Architecture (single divided surface, no box clutter) */}
       <section className="border-t border-[var(--hairline)] py-20">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="surface-panel grid grid-cols-2 divide-y divide-[var(--hairline)] overflow-hidden rounded-xl sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             {[
               { value: "0 deps", label: "Pure ESM · Node 20+ & Bun" },
-              { value: "~414 ms", label: "graft add on 1,000 mixed files" },
-              { value: "~216 ms", label: "Full 1,000-file SHA-256 audit" },
+              { value: "~414 ms", label: "graft add on 1,000 files" },
+              { value: "~216 ms", label: "1,000-file SHA-256 audit" },
               { value: "6 / 6 CI", label: "Linux, macOS, Windows & Bun" },
             ].map((stat) => (
-              <div key={stat.label} className="glass-panel rounded-2xl px-4 py-4">
-                <div className="text-[24px] font-bold tracking-tight text-white">{stat.value}</div>
-                <div className="mt-1 text-[12px] text-[var(--ink-muted)]">{stat.label}</div>
+              <div key={stat.label} className="px-5 py-5">
+                <div className="text-2xl font-bold tracking-tight text-white">{stat.value}</div>
+                <div className="mt-1 text-sm text-[var(--ink-muted)]">{stat.label}</div>
               </div>
             ))}
           </div>
 
           <div className="mt-16">
-            <div className="font-mono text-[11.5px] font-semibold uppercase tracking-[0.14em] text-emerald-400">
-              Engineered for Real Teams &amp; Coding Agents
-            </div>
-            <h2 className="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+            <p className="m-0 font-mono text-sm text-emerald-400">
+              Engineered for real teams &amp; coding agents
+            </p>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
               Ordinary committed files. Extraordinary Git plumbing underneath.
             </h2>
 
-            <div className="mt-8 grid gap-4 md:grid-cols-2">
+            <div className="mt-8 grid gap-x-10 gap-y-8 border-t border-[var(--hairline)] pt-8 md:grid-cols-2">
               {[
                 {
                   title: "Network-first bare blobless cache",
-                  badge: "Zero local clone",
+                  meta: "Zero local clone",
                   body: "Clones --bare --filter=blob:none into ~/.cache/graft and reads directly from Git trees. Unused 4 MB assets elsewhere in upstream are never fetched. Automatically falls back on legacy non-filter servers.",
                 },
                 {
                   title: "Real Git 3-way merge + deep ancestor recovery",
-                  badge: "Zero silent overwrites",
+                  meta: "Zero silent overwrites",
                   body: "When both repos edit a file, graft locates the true common ancestor (even 100+ commits behind a shallow cache) and runs git merge-file. Preserves CRLF, UTF-8 BOM, and POSIX +x permissions.",
                 },
                 {
                   title: "Worktree-isolated PR pushes & intentional forks",
-                  badge: "Bidirectional",
+                  meta: "Bidirectional",
                   body: "Push consumer bugfixes upstream via an ephemeral sparse worktree with @graft-source headers cleanly stripped. Mark product overrides with --fork so they stay green in CI and never leak upstream.",
                 },
                 {
                   title: "Zero symlinks, zero lock-in, <50ms local watch",
-                  badge: "Metro / Next / Xcode safe",
+                  meta: "Metro / Next / Xcode safe",
                   body: "Grafted files are ordinary source files. Delete graft tomorrow and every app still builds. Optional `graft link` + `graft watch` (or `--poll` in Docker/WSL2) mirrors local edits atomically.",
                 },
-              ].map((card) => (
-                <div key={card.title} className="glass-panel rounded-2xl p-6 transition hover:border-emerald-400/25">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="m-0 text-[16.5px] font-semibold text-white">{card.title}</h3>
-                    <span className="shrink-0 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
-                      {card.badge}
-                    </span>
+              ].map((item) => (
+                <div key={item.title}>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="m-0 text-base font-semibold text-white">{item.title}</h3>
+                    <span className="font-mono text-sm text-emerald-400">{item.meta}</span>
                   </div>
-                  <p className="mt-2.5 mb-0 text-[14px] leading-relaxed text-[var(--ink-muted)]">{card.body}</p>
+                  <p className="mt-2 mb-0 text-base leading-relaxed text-[var(--ink-muted)]">{item.body}</p>
                 </div>
               ))}
             </div>
@@ -339,24 +334,22 @@ export default async function HomePage() {
       </section>
 
       {/* Interactive Multi-Forge Generator */}
-      <section className="border-t border-[var(--hairline)] bg-[#090f0d] py-20">
+      <section className="border-t border-[var(--hairline)] bg-[#0b100e] py-20">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
           <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
-              <div className="font-mono text-[11.5px] font-semibold uppercase tracking-[0.14em] text-teal-400">
-                Zero GitHub Lock-In
-              </div>
-              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              <p className="m-0 font-mono text-sm text-teal-400">Zero GitHub lock-in</p>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
                 Interactive Multi-Forge Config &amp; PR URL Generator
               </h2>
-              <p className="mt-2 max-w-2xl text-[14.5px] text-[var(--ink-muted)]">
+              <p className="mt-2 max-w-2xl text-base text-[var(--ink-muted)]">
                 Pick your Git forge — every URL normalizes across HTTPS and SSH, strips embedded tokens,
-                routes cleanly through corporate <code className="font-mono text-emerald-300">HTTP_PROXY</code>, and is verified live in CI.
+                routes cleanly through corporate <code className="font-mono text-sm text-emerald-300">HTTP_PROXY</code>, and is verified live in CI.
               </p>
             </div>
             <Link
               href="/docs/guides/multi-forge"
-              className="rounded-full border border-[var(--hairline-strong)] bg-white/5 px-4 py-2 text-[13px] font-medium text-white no-underline transition hover:bg-white/10"
+              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-4 py-2 text-sm font-medium text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
               Multi-Forge Docs →
             </Link>
@@ -370,10 +363,8 @@ export default async function HomePage() {
       <section className="border-t border-[var(--hairline)] py-20">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
           <div className="mb-8">
-            <div className="font-mono text-[11.5px] font-semibold uppercase tracking-[0.14em] text-emerald-400">
-              CLI, TypeScript API, CI &amp; Agents
-            </div>
-            <h2 className="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+            <p className="m-0 font-mono text-sm text-emerald-400">CLI, TypeScript API, CI &amp; Agents</p>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
               Fits into every developer loop and autonomous pipeline.
             </h2>
           </div>
@@ -383,39 +374,37 @@ export default async function HomePage() {
       </section>
 
       {/* Comparison Matrix */}
-      <section className="border-t border-[var(--hairline)] bg-[#090f0d] py-20">
+      <section className="border-t border-[var(--hairline)] bg-[#0b100e] py-20">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
           <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
-              <div className="font-mono text-[11.5px] font-semibold uppercase tracking-[0.14em] text-emerald-400">
-                Honest Comparison
-              </div>
-              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              <p className="m-0 font-mono text-sm text-emerald-400">Honest comparison</p>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">
                 How Graft compares to existing approaches
               </h2>
             </div>
             <Link
               href="/docs/faq"
-              className="text-[13.5px] font-medium text-emerald-300 no-underline hover:text-emerald-200"
+              className="text-sm font-medium text-emerald-300 no-underline hover:text-emerald-200"
             >
               Read full FAQ &amp; trade-offs →
             </Link>
           </div>
 
-          <div className="glass-panel overflow-hidden rounded-2xl">
+          <div className="surface-panel overflow-hidden rounded-xl">
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-[13px]">
+              <table className="w-full border-collapse text-left text-sm">
                 <thead>
-                  <tr className="border-b border-[var(--hairline-strong)] bg-white/[0.03] text-[11.5px] uppercase tracking-wider text-[var(--ink-dim)]">
+                  <tr className="border-b border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-sm text-[var(--ink-muted)]">
                     <th className="px-4 py-3.5 font-semibold text-white">Approach</th>
-                    <th className="px-3 py-3.5">Over Network</th>
-                    <th className="px-3 py-3.5">Real Files</th>
-                    <th className="px-3 py-3.5">3-Way Merge</th>
-                    <th className="px-3 py-3.5">Bidirectional PR</th>
-                    <th className="px-3 py-3.5">Per-File Forks</th>
-                    <th className="px-3 py-3.5">Local Watch</th>
-                    <th className="px-3 py-3.5">AI Provenance</th>
-                    <th className="px-3 py-3.5">Zero Lock-In</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Over Network</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Real Files</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">3-Way Merge</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Bidirectional PR</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Per-File Forks</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Local Watch</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">AI Provenance</th>
+                    <th className="px-3.5 py-3.5 font-medium whitespace-nowrap">Zero Lock-In</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--hairline)]">
@@ -428,17 +417,17 @@ export default async function HomePage() {
                           : "text-[var(--ink-muted)] hover:bg-white/[0.02]"
                       }
                     >
-                      <td className="px-4 py-3 font-semibold text-white">
+                      <td className="px-4 py-3 font-semibold whitespace-nowrap text-white">
                         {row.highlight ? <span className="text-emerald-300">{row.name}</span> : row.name}
                       </td>
-                      <td className="px-3 py-3">{row.network}</td>
-                      <td className="px-3 py-3">{row.realFiles}</td>
-                      <td className="px-3 py-3">{row.merge}</td>
-                      <td className="px-3 py-3">{row.biPush}</td>
-                      <td className="px-3 py-3">{row.forks}</td>
-                      <td className="px-3 py-3">{row.watch}</td>
-                      <td className="px-3 py-3 font-mono text-[12px]">{row.provenance}</td>
-                      <td className="px-3 py-3">{row.lockIn}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.network}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.realFiles}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.merge}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.biPush}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.forks}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.watch}</td>
+                      <td className="px-3.5 py-3 font-mono whitespace-nowrap">{row.provenance}</td>
+                      <td className="px-3.5 py-3 whitespace-nowrap">{row.lockIn}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -451,22 +440,22 @@ export default async function HomePage() {
       {/* Bottom CTA */}
       <section className="border-t border-[var(--hairline)] py-20">
         <div className="mx-auto max-w-4xl px-5 text-center sm:px-6">
-          <h2 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
+          <h2 className="text-4xl font-bold tracking-tight text-white">
             Share code across repos in 60 seconds.
           </h2>
-          <p className="mx-auto mt-3 max-w-xl text-[15.5px] text-[var(--ink-muted)]">
+          <p className="mx-auto mt-3 max-w-xl text-base text-[var(--ink-muted)]">
             118 unit, chaos, security, and live multi-forge simulation tests verified on Ubuntu, macOS, Windows, Node 20/22, and Bun.
           </p>
           <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
             <Link
               href="/docs/getting-started/quickstart"
-              className="graft-gradient rounded-full px-6 py-3 text-[14.5px] font-semibold text-[#04140e] no-underline shadow-lg shadow-emerald-500/25 transition hover:brightness-110"
+              className="rounded-lg bg-emerald-400 px-5 py-2.5 text-sm font-semibold text-[#05120d] no-underline transition-colors hover:bg-emerald-300"
             >
               Read Quickstart
             </Link>
             <Link
               href="/docs"
-              className="rounded-full border border-[var(--hairline-strong)] bg-white/5 px-5 py-3 text-[14px] font-medium text-white no-underline transition hover:bg-white/10"
+              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-5 py-2.5 text-sm font-medium text-white no-underline transition-colors hover:bg-[var(--surface-elevated)]"
             >
               Browse Documentation
             </Link>
@@ -474,7 +463,7 @@ export default async function HomePage() {
               href="https://github.com/gwendall/graft"
               target="_blank"
               rel="noreferrer"
-              className="rounded-full border border-[var(--hairline)] px-5 py-3 text-[14px] text-[var(--ink-muted)] no-underline transition hover:border-white/25 hover:text-white"
+              className="rounded-lg border border-[var(--hairline)] px-5 py-2.5 text-sm text-[var(--ink-muted)] no-underline transition-colors hover:border-[var(--hairline-strong)] hover:text-white"
             >
               Star on GitHub ↗
             </a>
@@ -484,14 +473,12 @@ export default async function HomePage() {
 
       {/* Footer */}
       <footer className="border-t border-[var(--hairline)] py-10">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 text-[12.5px] text-[var(--ink-dim)] sm:flex-row sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 text-sm text-[var(--ink-dim)] sm:flex-row sm:px-6">
           <div className="flex items-center gap-2.5">
             <GraftLogo className="h-5 w-5" />
-            <span>
-              Graft · MIT License · Zero runtime dependencies
-            </span>
+            <span>Graft · MIT License · Zero runtime dependencies</span>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-5">
             <Link href="/docs" className="no-underline hover:text-white">Docs</Link>
             <Link href="/docs/reference/cli" className="no-underline hover:text-white">CLI</Link>
             <Link href="/docs/guides/security" className="no-underline hover:text-white">Security</Link>

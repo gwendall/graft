@@ -76,110 +76,108 @@ export function DocsSearchTrigger() {
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Search documentation"
-        className="flex cursor-pointer items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[12.5px] text-[var(--ink-muted)] transition hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
+        className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink-muted)] transition-colors hover:border-[var(--hairline-strong)] hover:text-white"
       >
-        <svg className="h-3.5 w-3.5 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <svg className="h-4 w-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <circle cx="11" cy="11" r="7" />
           <path d="m20 20-3.5-3.5" />
         </svg>
         <span className="hidden md:inline">Search</span>
-        <kbd className="hidden rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-dim)] sm:inline">
-          ⌘K
-        </kbd>
+        <kbd className="hidden font-mono text-sm text-[var(--ink-dim)] sm:inline">⌘K</kbd>
       </button>
 
       {open &&
         mounted &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-20 backdrop-blur-md"
+            className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 px-4 pt-20 backdrop-blur-sm"
             onClick={() => setOpen(false)}
           >
-          <div
-            className="panel-enter w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[#0c1311] shadow-2xl shadow-black/80"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Search documentation"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-3 border-b border-[var(--hairline)] px-4 py-3.5">
-              <svg className="h-4 w-4 text-[var(--ink-dim)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="11" cy="11" r="7" />
-                <path d="m20 20-3.5-3.5" />
-              </svg>
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search docs, CLI, forges, API…"
-                className="w-full bg-transparent text-[14.5px] text-white outline-none placeholder:text-[var(--ink-dim)]"
-              />
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="cursor-pointer rounded-md border border-white/10 px-2 py-0.5 font-mono text-[11px] text-[var(--ink-dim)] hover:text-white"
-              >
-                Esc
-              </button>
-            </div>
-            <div className="max-h-[380px] overflow-y-auto p-2">
-              {results.length === 0 ? (
-                <div className="px-4 py-8 text-center text-[13.5px] text-[var(--ink-dim)]">
-                  <div>No results for &ldquo;{query}&rdquo;.</div>
-                  <div className="mt-3 flex flex-wrap justify-center gap-1.5 text-[12px]">
-                    {["quickstart", "gitlab", "reconcile", "fork", "proxy", "security"].map((term) => (
-                      <button
-                        key={term}
-                        type="button"
-                        onClick={() => setQuery(term)}
-                        className="cursor-pointer rounded-md border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[var(--ink-muted)] hover:text-white"
-                      >
-                        {term}
-                      </button>
-                    ))}
+            <div
+              className="panel-enter w-full max-w-xl overflow-hidden rounded-xl border border-[var(--hairline-strong)] bg-[#0e1412] shadow-2xl shadow-black/80"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Search documentation"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 border-b border-[var(--hairline)] px-4 py-3.5">
+                <svg className="h-4 w-4 text-[var(--ink-dim)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search docs, CLI, forges, API…"
+                  className="w-full bg-transparent text-base text-white outline-none placeholder:text-[var(--ink-dim)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="cursor-pointer rounded-lg border border-[var(--hairline)] px-2.5 py-1 font-mono text-sm text-[var(--ink-dim)] hover:text-white"
+                >
+                  Esc
+                </button>
+              </div>
+              <div className="max-h-[420px] overflow-y-auto p-2">
+                {results.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-sm text-[var(--ink-dim)]">
+                    <div>No results for &ldquo;{query}&rdquo;.</div>
+                    <div className="mt-3 flex flex-wrap justify-center gap-2 text-sm">
+                      {["quickstart", "gitlab", "reconcile", "fork", "proxy", "security"].map((term) => (
+                        <button
+                          key={term}
+                          type="button"
+                          onClick={() => setQuery(term)}
+                          className="cursor-pointer rounded-lg border border-[var(--hairline)] bg-white/5 px-2.5 py-1 font-mono text-[var(--ink-muted)] hover:text-white"
+                        >
+                          {term}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                results.map((item) =>
-                  item.external ? (
-                    <a
-                      key={item.href}
-                      href={assetPath(item.href)}
-                      onClick={() => setOpen(false)}
-                      className="flex flex-col rounded-xl px-3.5 py-2.5 no-underline transition hover:bg-white/6"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-medium text-white">{item.title}</span>
-                        <span className="font-mono text-[11px] text-[var(--ink-dim)]">{item.section}</span>
-                      </div>
-                      <span className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ink-muted)]">
-                        {item.description}
-                      </span>
-                    </a>
-                  ) : (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setOpen(false)}
-                      className="flex flex-col rounded-xl px-3.5 py-2.5 no-underline transition hover:bg-white/6"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-medium text-white">{item.title}</span>
-                        <span className="font-mono text-[11px] text-[var(--ink-dim)]">{item.section}</span>
-                      </div>
-                      <span className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ink-muted)]">
-                        {item.description}
-                      </span>
-                    </Link>
-                  ),
-                )
-              )}
+                ) : (
+                  results.map((item) =>
+                    item.external ? (
+                      <a
+                        key={item.href}
+                        href={assetPath(item.href)}
+                        onClick={() => setOpen(false)}
+                        className="flex flex-col rounded-lg px-3.5 py-2.5 no-underline transition-colors hover:bg-white/6"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-medium text-white">{item.title}</span>
+                          <span className="font-mono text-sm text-[var(--ink-dim)]">{item.section}</span>
+                        </div>
+                        <span className="mt-0.5 line-clamp-1 text-sm text-[var(--ink-muted)]">
+                          {item.description}
+                        </span>
+                      </a>
+                    ) : (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setOpen(false)}
+                        className="flex flex-col rounded-lg px-3.5 py-2.5 no-underline transition-colors hover:bg-white/6"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-medium text-white">{item.title}</span>
+                          <span className="font-mono text-sm text-[var(--ink-dim)]">{item.section}</span>
+                        </div>
+                        <span className="mt-0.5 line-clamp-1 text-sm text-[var(--ink-muted)]">
+                          {item.description}
+                        </span>
+                      </Link>
+                    ),
+                  )
+                )}
+              </div>
             </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

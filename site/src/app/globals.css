@@ -1,19 +1,17 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #070b0a;
-  --surface: #0e1513;
-  --surface-elevated: #141f1c;
-  --hairline: rgba(210, 255, 238, 0.085);
-  --hairline-strong: rgba(210, 255, 238, 0.16);
-  --ink: #f4fbf8;
-  --ink-muted: #9eb3aa;
-  --ink-dim: #6b8077;
+  --bg: #090d0c;
+  --surface: #101614;
+  --surface-elevated: #151e1b;
+  --hairline: rgba(226, 242, 235, 0.1);
+  --hairline-strong: rgba(226, 242, 235, 0.18);
+  --ink: #f2f7f5;
+  --ink-muted: #a1b3ac;
+  --ink-dim: #73877f;
   --emerald: #34d399;
   --mint: #2dd4bf;
-  --lime: #a3e635;
   --amber: #fbbf24;
-  --rose: #fb7185;
 }
 
 * {
@@ -31,59 +29,41 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  font-size: 1rem;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-.graft-gradient {
-  background: linear-gradient(135deg, #34d399 0%, #10b981 52%, #14b8a6 100%);
-}
-
-.graft-text {
-  background: linear-gradient(120deg, #a7f3d0 0%, #34d399 48%, #2dd4bf 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-.glass-panel {
-  background: linear-gradient(180deg, rgba(20, 31, 28, 0.88) 0%, rgba(12, 19, 17, 0.84) 100%);
+.surface-panel {
+  background: var(--surface);
   border: 1px solid var(--hairline);
-  backdrop-filter: blur(18px);
-}
-
-.hero-aura {
-  background:
-    radial-gradient(64% 52% at 50% 0%, rgba(52, 211, 153, 0.18) 0%, rgba(20, 184, 166, 0.09) 48%, transparent 78%),
-    radial-gradient(38% 30% at 15% 14%, rgba(163, 230, 53, 0.09) 0%, transparent 70%),
-    radial-gradient(36% 30% at 85% 14%, rgba(45, 212, 191, 0.1) 0%, transparent 70%);
 }
 
 .grid-bg {
   background-image:
-    linear-gradient(to right, rgba(210, 255, 238, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(210, 255, 238, 0.03) 1px, transparent 1px);
-  background-size: 40px 40px;
+    linear-gradient(to right, rgba(226, 242, 235, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(226, 242, 235, 0.03) 1px, transparent 1px);
+  background-size: 48px 48px;
 }
 
-/* Docs prose styling */
+/* Docs prose styling (strict normalized scale: 14px / 16px / 24px / 36px) */
 .doc-prose {
-  color: #cfe0d9;
+  color: #d0ded8;
   line-height: 1.72;
-  font-size: 0.975rem;
+  font-size: 1rem;
 }
 
 .doc-prose h1 {
-  font-size: 2.15rem;
+  font-size: 2.25rem;
   font-weight: 700;
-  letter-spacing: -0.028em;
+  letter-spacing: -0.025em;
   color: var(--ink);
   margin: 0 0 1rem;
   line-height: 1.18;
 }
 
 .doc-prose h2 {
-  font-size: 1.35rem;
+  font-size: 1.5rem;
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--ink);
@@ -94,15 +74,15 @@ body {
 }
 
 .doc-prose h3 {
-  font-size: 1.08rem;
-  font-weight: 600;
-  color: #e9f8f2;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--ink);
   margin: 1.5rem 0 0.5rem;
   scroll-margin-top: 5.5rem;
 }
 
 .doc-prose p {
-  margin: 0.8rem 0;
+  margin: 0.85rem 0;
 }
 
 .doc-prose ul,
@@ -112,7 +92,7 @@ body {
 }
 
 .doc-prose li {
-  margin: 0.35rem 0;
+  margin: 0.4rem 0;
 }
 
 .doc-prose strong {
@@ -123,21 +103,21 @@ body {
 .doc-prose a {
   color: #6ee7b7;
   text-decoration: underline;
-  text-decoration-color: rgba(110, 231, 183, 0.35);
+  text-decoration-color: rgba(110, 231, 183, 0.4);
   text-underline-offset: 3px;
 }
 
 .doc-prose a:hover {
   color: #a7f3d0;
-  text-decoration-color: rgba(167, 243, 208, 0.65);
+  text-decoration-color: rgba(167, 243, 208, 0.7);
 }
 
 .doc-prose code {
   font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  font-size: 0.85em;
+  font-size: 0.875rem;
   background: rgba(110, 231, 183, 0.08);
-  border: 1px solid rgba(110, 231, 183, 0.11);
-  padding: 0.12rem 0.38rem;
+  border: 1px solid rgba(110, 231, 183, 0.14);
+  padding: 0.1rem 0.38rem;
   border-radius: 0.35rem;
   color: #a7f3d0;
   overflow-wrap: anywhere;
@@ -146,12 +126,12 @@ body {
 
 .doc-prose pre {
   margin: 0;
-  padding: 1rem 1.2rem;
+  padding: 1rem 1.25rem;
   overflow-x: auto;
   background: transparent;
   border: none;
   line-height: 1.62;
-  font-size: 0.85rem;
+  font-size: 0.875rem;
 }
 
 .doc-prose pre code {
@@ -160,51 +140,50 @@ body {
   padding: 0;
   font-size: inherit;
   color: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 /* Framed Shiki code blocks in Docs */
 .doc-code-frame {
-  margin: 1.15rem 0;
+  margin: 1.25rem 0;
   overflow: hidden;
-  border-radius: 0.85rem;
+  border-radius: 0.75rem;
   background: #060a09;
   border: 1px solid var(--hairline-strong);
-  box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.6);
 }
 
 .doc-code-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.48rem 0.9rem;
-  background: rgba(210, 255, 238, 0.03);
+  padding: 0.5rem 0.95rem;
+  background: rgba(226, 242, 235, 0.03);
   border-bottom: 1px solid var(--hairline);
 }
 
 .doc-code-lang {
   font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.875rem;
+  font-weight: 500;
   color: var(--ink-dim);
 }
 
 .doc-copy-btn {
-  font-size: 0.72rem;
+  font-size: 0.875rem;
   font-weight: 500;
   color: var(--ink-muted);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--hairline);
-  border-radius: 0.45rem;
-  padding: 0.2rem 0.55rem;
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.65rem;
   cursor: pointer;
-  transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
 }
 
 .doc-copy-btn:hover {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.1);
   border-color: var(--hairline-strong);
 }
 
@@ -215,22 +194,14 @@ body {
 }
 
 /* Shiki surfaces on Landing */
-.code-surface pre.shiki-pre {
-  margin: 0;
-  padding: 0;
-  background: transparent;
-  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.65;
-}
-
+.code-surface pre.shiki-pre,
 .install-code-surface pre.shiki-pre {
   margin: 0;
   padding: 0;
   background: transparent;
   font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 0.875rem;
+  line-height: 1.65;
 }
 
 @keyframes panel-enter {
@@ -245,7 +216,7 @@ body {
 }
 
 .panel-enter {
-  animation: panel-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: panel-enter 160ms ease-out both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -254,12 +225,13 @@ body {
   }
 }
 
+/* Pure square editorial blockquote (Rule 1 compliant: zero border-radius) */
 .doc-prose blockquote {
-  margin: 1.15rem 0;
+  margin: 1.25rem 0;
   padding: 0.75rem 1rem;
-  border-left: 3px solid var(--emerald);
-  background: rgba(52, 211, 153, 0.08);
-  border-radius: 0 0.6rem 0.6rem 0;
+  border-left: 2px solid var(--emerald);
+  border-radius: 0;
+  background: rgba(52, 211, 153, 0.06);
   color: #e4f5ee;
 }
 
@@ -270,20 +242,20 @@ body {
   -webkit-overflow-scrolling: touch;
   margin: 1.25rem 0;
   border: 1px solid var(--hairline);
-  border-radius: 0.85rem;
-  background: rgba(255, 255, 255, 0.015);
+  border-radius: 0.75rem;
+  background: var(--surface);
 }
 
 .doc-prose table {
   width: 100%;
   border-collapse: collapse;
   margin: 0;
-  font-size: 0.86rem;
+  font-size: 0.875rem;
 }
 
 .doc-prose th {
   text-align: left;
-  padding: 0.65rem 0.8rem;
+  padding: 0.7rem 0.9rem;
   border-bottom: 1px solid var(--hairline-strong);
   color: var(--ink);
   font-weight: 600;
@@ -292,7 +264,7 @@ body {
 }
 
 .doc-prose td {
-  padding: 0.65rem 0.85rem;
+  padding: 0.65rem 0.9rem;
   border-bottom: 1px solid var(--hairline);
   vertical-align: top;
 }
