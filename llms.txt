@@ -33,7 +33,7 @@ When a user asks you to integrate `graft` into their project:
 1. **Verify environment**: Confirm `node -v` (>= 20) or `bun -v` and `git --version`.
 2. **Gather mount parameters** (inspect the workspace first; ask the user only for what is missing):
    - `<name>`: short mount identifier (e.g. `ui-kit`, `shared-engine`).
-   - `--repo <owner/repo>`: upstream GitHub/GitLab/Bitbucket repo or Git URL.
+   - `--repo <spec>`: upstream Git repo (`owner/repo`, `gitlab:group/sub/repo`, `bitbucket:team/repo`, `codeberg:org/repo`, `srht:~user/repo`, `azure:org/proj/repo`, or any self-hosted `https://`/`ssh://`/`user@host:path` URL).
    - `--from <path>`: folder path inside the upstream repo.
    - `--to <path>`: destination folder inside this consumer repo.
    - Optional: local upstream checkout path on this machine, `--ref <branch|tag|sha>` (default `main`), `--exclude <glob>`, `--fork <glob>`, `--mode <both|pull>`.

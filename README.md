@@ -63,7 +63,7 @@ Think of it like **vendoring that works across any Git remote, merges cleanly li
   └── Composer.tsx  ───── graft watch (<50ms, opt.) ─▶ └── Composer.tsx  (optional local link)
 ```
 
-- **Works 100% over the network:** `add`, `pull`, `push --branch ... --remote`, and `reconcile` talk straight to GitHub/GitLab/any Git remote over HTTPS/SSH - **you never need a local clone of the upstream repo**. Local linking (`graft link` + `graft watch`) is purely an optional dev-loop accelerator.
+- **Works 100% over the network on any Git host:** `add`, `pull`, `push --branch ... --remote`, and `reconcile` talk straight to **GitHub, GitHub Enterprise, GitLab (including nested subgroups & self-hosted), Bitbucket Cloud/Server, Codeberg, Gitea/Forgejo, Azure DevOps, AWS CodeCommit, SourceHut, or any HTTPS/SSH Git server** (including behind corporate `HTTP_PROXY`) — **you never need a local clone of the upstream repo**. Local linking (`graft link` + `graft watch`) is purely an optional dev-loop accelerator.
 - The files in your consumer repo are **100% ordinary, committed source files**.
 - **Zero lock-in:** delete `graft` tomorrow and every repo still compiles, bundles, and ships without changing a single line.
 - **Not tied to any machine:** all truth lives in Git (`graft.json` + real committed source files). Buy a new laptop, share with a 20-person team, or deploy in CI with zero machine setup.

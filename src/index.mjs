@@ -24,6 +24,7 @@ export {
   threeWayMerge,
   resolveSourceRepo,
   expandRepoCandidates,
+  formatPrUrl,
   detectDefaultBranch,
   withCacheLock,
   withTempWorktree,
