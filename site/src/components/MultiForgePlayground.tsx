@@ -1,8 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CopyTextButton } from "@/components/CopyTextButton";
+import { tokenizeJson, tokenizeShell, type HighlightToken } from "@/lib/clientHighlight";
 import { handleTablistKeyDown } from "@/lib/keyboard";
+
+function HighlightedTokens({ tokens }: { tokens: HighlightToken[] }) {
+  return (
+    <>
+      {tokens.map((tok, i) => (
+        <span key={i} style={{ color: tok.color }}>
+          {tok.text}
+        </span>
+      ))}
+    </>
+  );
+}
 
 interface ForgePreset {
   id: string;
@@ -124,6 +137,10 @@ export function MultiForgePlayground() {
     2,
   );
 
+  const addCmdTokens = useMemo(() => tokenizeShell(addCmd), [addCmd]);
+  const linkCmdTokens = useMemo(() => tokenizeShell(linkCmd), [linkCmd]);
+  const manifestJsonTokens = useMemo(() => tokenizeJson(manifestJson), [manifestJson]);
+
   return (
     <div id="playground" className="scroll-mt-24">
       <div className="surface-panel overflow-hidden rounded-xl">
@@ -209,21 +226,31 @@ export function MultiForgePlayground() {
           <div className="min-w-0 divide-y divide-white/10">
             <div className="p-5">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="font-mono text-sm text-[#9ca3af]">1. Network-first mount</span>
+                <div className="flex items-center gap-2 font-mono text-sm">
+                  <span className="text-[#9ca3af]">1. Network-first mount</span>
+                  <span className="text-[#6b7280]">Shell</span>
+                </div>
                 <CopyTextButton text={addCmd} tone="dark" />
               </div>
               <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#e6edf3]">
-                <code>{addCmd}</code>
+                <code>
+                  <HighlightedTokens tokens={addCmdTokens} />
+                </code>
               </pre>
             </div>
 
             <div className="p-5">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <span className="font-mono text-sm text-[#9ca3af]">2. Optional local link</span>
+                <div className="flex items-center gap-2 font-mono text-sm">
+                  <span className="text-[#9ca3af]">2. Optional local link</span>
+                  <span className="text-[#6b7280]">Shell</span>
+                </div>
                 <CopyTextButton text={linkCmd} tone="dark" />
               </div>
-              <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm text-[#cbd5e1]">
-                <code>{linkCmd}</code>
+              <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#e6edf3]">
+                <code>
+                  <HighlightedTokens tokens={linkCmdTokens} />
+                </code>
               </pre>
             </div>
 
@@ -239,11 +266,16 @@ export function MultiForgePlayground() {
 
           <div className="min-w-0 p-5">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <span className="font-mono text-sm text-[#9ca3af]">graft.json (portable, no local paths)</span>
+              <div className="flex items-center gap-2 font-mono text-sm">
+                <span className="text-[#9ca3af]">graft.json (portable, no local paths)</span>
+                <span className="text-[#6b7280]">JSON</span>
+              </div>
               <CopyTextButton text={manifestJson} tone="dark" />
             </div>
-            <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#d4d4d8]">
-              <code>{manifestJson}</code>
+            <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#e6edf3]">
+              <code>
+                <HighlightedTokens tokens={manifestJsonTokens} />
+              </code>
             </pre>
           </div>
         </div>
