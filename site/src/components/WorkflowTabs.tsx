@@ -27,10 +27,10 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
               key={tab.id}
               type="button"
               onClick={() => setActiveId(tab.id)}
-              className={`cursor-pointer rounded-full border px-4 py-1.5 text-[13px] font-medium transition ${
+              className={`cursor-pointer rounded-lg border px-4 py-2 text-sm font-medium transition-colors ${
                 isActive
                   ? "border-emerald-400/40 bg-emerald-400/14 text-emerald-200"
-                  : "border-white/10 bg-white/[0.03] text-[var(--ink-muted)] hover:border-white/20 hover:text-white"
+                  : "border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--hairline-strong)] hover:text-white"
               }`}
             >
               {tab.label}
@@ -39,13 +39,13 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
         })}
       </div>
 
-      <div className="glass-panel overflow-hidden rounded-2xl shadow-2xl shadow-black/50">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-white/[0.02] px-4 py-3">
-          <span className="font-mono text-[12px] text-[var(--ink-muted)]">{active.subtitle}</span>
-          <div className="flex items-center gap-2.5">
+      <div className="surface-panel overflow-hidden rounded-xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4 py-3">
+          <span className="font-mono text-sm text-[var(--ink-muted)]">{active.subtitle}</span>
+          <div className="flex items-center gap-3">
             <Link
               href={active.docsHref}
-              className="text-[12px] font-medium text-emerald-300 no-underline hover:text-emerald-200"
+              className="text-sm font-medium text-emerald-300 no-underline hover:text-emerald-200"
             >
               Read docs →
             </Link>

@@ -25,10 +25,10 @@ export function CopyTextButton({
     <button
       type="button"
       onClick={onCopy}
-      className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[12px] font-medium transition ${
+      className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
         copied
           ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-300"
-          : "border-white/12 bg-white/[0.05] text-[var(--ink-muted)] hover:border-white/25 hover:bg-white/10 hover:text-white"
+          : "border-[var(--hairline)] bg-white/[0.04] text-[var(--ink-muted)] hover:border-[var(--hairline-strong)] hover:bg-white/10 hover:text-white"
       } ${className}`}
     >
       {copied ? `✓ ${copiedLabel}` : label}
