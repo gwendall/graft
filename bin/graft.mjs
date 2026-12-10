@@ -606,7 +606,8 @@ function main() {
     } else {
       const { c, g, formatTree, stateBadge } = ui;
       for (const r of report) {
-        const badge = stateBadge(r.state);
+        const displayState = r.state === "in-sync" && !r.sourceAvailable ? "local-clean" : r.state;
+        const badge = stateBadge(displayState);
         const refMeta = `${r.to} ${g.arrowL} ${r.repo}:${r.from}@${(r.lockedCommit || "none").slice(0, 7)} (${r.resolvedVia || "offline"})`;
         console.log(`${badge.icon} ${c.bold(r.name)}  ${badge.text}  ${c.dim(refMeta)}`);
         const rows = [];
@@ -619,7 +620,13 @@ function main() {
         for (const f of r.upstreamAdded) rows.push({ icon: c.cyan(g.add), label: f, detail: "added upstream" });
         for (const f of r.upstreamDeleted) rows.push({ icon: c.red(g.del), label: f, detail: "deleted upstream" });
         if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
-        if (r.sourceError) rows.push({ icon: c.red(g.fail), label: c.red(r.sourceError) });
+        if (r.sourceError) {
+          const isHardError = r.state === "source-error" || r.state === "broken";
+          rows.push({
+            icon: isHardError ? c.red(g.fail) : c.dim(g.info),
+            label: isHardError ? c.red(r.sourceError) : c.dim(r.sourceError),
+          });
+        }
         for (const line of formatTree(rows)) console.log(line);
       }
     }
@@ -719,7 +726,8 @@ function main() {
         ),
       );
       const rows = report.mounts.map((m) => {
-        const badge = stateBadge(m.state);
+        const displayState = m.state === "in-sync" && !m.sourceAvailable ? "local-clean" : m.state;
+        const badge = stateBadge(displayState);
         return {
           icon: badge.icon,
           label: `${c.bold(m.name)}  ${badge.text}`,

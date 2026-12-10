@@ -9,12 +9,13 @@ import {
   findDirCaseBlocker,
   findMismatchedAncestorDir,
   isForkedFile,
+  joinSourceRelPath,
   matchesPatterns,
   removeEmptyParents,
   walkFilteredFiles,
   writeFileAtomic,
 } from "./files.mjs";
-import { getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isBareGitRepo, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
+import { findIgnoredRepoPaths, getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isBareGitRepo, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
 import { readManifest, writeManifest } from "./manifest.mjs";
 import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.mjs";
 
@@ -96,6 +97,18 @@ export function watchMounts(
       onEvent({ type: "error", mount: name, file: fileKey, error: err });
     };
 
+    const walkUpstreamFiles = () => {
+      const all = walkFilteredFiles(srcRoot, mount);
+      if (all.length === 0 || !isGitRepo(srcRepoDir)) return all;
+      const ignoredSet = new Set(
+        findIgnoredRepoPaths(
+          srcRepoDir,
+          all.map((rel) => joinSourceRelPath(mount.from, rel)),
+        ),
+      );
+      return ignoredSet.size === 0 ? all : all.filter((rel) => !ignoredSet.has(joinSourceRelPath(mount.from, rel)));
+    };
+
     const persistManifestIfRequested = (rel, upHash, commit, { removed = false, renamedFrom = null } = {}) => {
       if (!updateManifest) return;
       let snapshotFiles = null;
@@ -126,7 +139,7 @@ export function watchMounts(
 
       if (upstreamIsGit || !rel || warnedDirtyManifest) {
         // Verify full mount snapshot matches upstream before writing graft.json (works for BOTH Git and non-Git upstreams!)
-        const upFiles = walkFilteredFiles(srcRoot, mount);
+        const upFiles = walkUpstreamFiles();
         snapshotFiles = Object.create(null);
         for (const f of upFiles) {
           const dPath = path.join(dstRoot, f);
@@ -610,7 +623,7 @@ export function watchMounts(
     };
 
     let mode = pollIntervalMs > 0 ? "poll" : "fs";
-    let lastSeenFiles = new Set(walkFilteredFiles(srcRoot, mount));
+    let lastSeenFiles = new Set(walkUpstreamFiles());
     let sourceMissing = false;
 
     const runSyncPass = () => {
@@ -626,7 +639,7 @@ export function watchMounts(
           sourceMissing = false;
           onEvent({ type: "source-restored", mount: name, srcRoot });
         }
-        const currentFiles = walkFilteredFiles(srcRoot, mount);
+        const currentFiles = walkUpstreamFiles();
         const currentSet = new Set(currentFiles);
         const currentLowerMap = new Map();
         for (const rel of currentFiles) {
