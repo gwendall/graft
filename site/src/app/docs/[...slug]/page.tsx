@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { DocCodeCopy } from "@/components/DocCodeCopy";
 import { DocRightRailActions } from "@/components/DocRightRailActions";
+import { MobileDocsNav } from "@/components/MobileDocsNav";
 import { DOC_SECTIONS, getAllDocSlugs, getDocPage } from "@/lib/docs";
 import { assetPath } from "@/lib/paths";
 
@@ -26,11 +27,11 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
   if (!doc) notFound();
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+    <div className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--ink)]">
       <Navbar active="docs" />
       <DocCodeCopy />
 
-      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-5 py-10 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)_200px]">
+      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-5 py-10 sm:px-6 lg:grid-cols-[210px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_220px]">
         {/* Left Sidebar */}
         <aside className="hidden lg:block">
           <div className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-6 overflow-y-auto pr-3">
@@ -65,6 +66,11 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
 
         {/* Main Content */}
         <article className="min-w-0">
+          <MobileDocsNav
+            sections={DOC_SECTIONS}
+            currentHref={doc.href}
+            currentTitle={doc.title}
+          />
           <div className="mb-6 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--ink-dim)]">
             <div className="flex items-center gap-2">
               <Link href="/docs" className="hover:text-white">
@@ -127,8 +133,8 @@ export default async function DocDetailPage({ params }: { params: Promise<{ slug
         </article>
 
         {/* Right On-Page TOC */}
-        <aside className="hidden lg:block">
-          <div className="sticky top-24 space-y-2 border-l border-[var(--hairline)] pl-4">
+        <aside className="hidden xl:block">
+          <div className="sticky top-24 max-h-[calc(100vh-7rem)] space-y-2 overflow-y-auto border-l border-[var(--hairline)] pr-2 pl-4">
             <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-dim)]">
               On This Page
             </div>

@@ -225,7 +225,7 @@ export default async function HomePage() {
           <div className="mb-6 inline-flex max-w-full items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/[0.06] px-3.5 py-1 text-[11.5px] text-emerald-200 sm:text-[12.5px]">
             <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--emerald)]" />
             <span className="truncate">
-              Network-First Source Sync · Zero Runtime Deps · Any Git Forge
+              Network-First Source Sync · Zero Deps · Any Git Forge
             </span>
           </div>
 
