@@ -11,7 +11,7 @@ const mediaDir = resolve(pubDir, "media");
 mkdirSync(pubDir, { recursive: true });
 mkdirSync(mediaDir, { recursive: true });
 
-const rootCopies = [
+const rootCopies: ReadonlyArray<readonly [string, string]> = [
   ["llms.txt", "llms.txt"],
   ["SKILL.md", "skill.md"],
   ["AGENTS.md", "agents.md"],

@@ -12,7 +12,7 @@ Set TypingSpeed 22ms
 Set Framerate 20
 
 Hide
-Type "node docs/demo/setup-fixture.mjs >/dev/null && node /tmp/graft-demo/step-reconcile-seed.mjs >/dev/null" Enter
+Type "node docs/demo/setup-fixture.ts >/dev/null && node /tmp/graft-demo/step-reconcile-seed.mjs >/dev/null" Enter
 Sleep 2s
 Type 'export HOME="/tmp/graft-demo/home" GRAFT_CACHE_DIR="/tmp/graft-demo/cache-reconcile" PATH="/tmp/graft-demo/bin:$PATH" FORCE_COLOR=1' Enter
 Type 'export PS1="\[\e[1;35m\]web-app (CI)\[\e[0m\] \[\e[1;36m\]❯\[\e[0m\] "' Enter

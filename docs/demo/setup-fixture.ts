@@ -19,7 +19,7 @@ const MOBILE_APP = path.join(DEMO_ROOT, "mobile-app");
 const WEB_APP = path.join(DEMO_ROOT, "web-app");
 const GRAFT_BIN = path.resolve(import.meta.dirname, "../../dist/bin/graft.js");
 
-function git(args, cwd, extraEnv = {}) {
+function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -28,7 +28,7 @@ function git(args, cwd, extraEnv = {}) {
   }).trim();
 }
 
-function write(fp, content) {
+function write(fp: string, content: string): void {
   fs.mkdirSync(path.dirname(fp), { recursive: true });
   fs.writeFileSync(fp, content, "utf8");
 }
@@ -41,7 +41,7 @@ fs.mkdirSync(UPSTREAM_WORK, { recursive: true });
 fs.mkdirSync(MOBILE_APP, { recursive: true });
 fs.mkdirSync(WEB_APP, { recursive: true });
 
-// Expose repo's bin/graft.mjs as `graft` on PATH for deterministic recordings
+// Expose repo's dist/bin/graft.js as `graft` on PATH for deterministic recordings
 const wrapper = path.join(DEMO_BIN, "graft");
 write(wrapper, `#!/usr/bin/env bash\nexec "${process.execPath}" "${GRAFT_BIN}" "$@"\n`);
 fs.chmodSync(wrapper, 0o755);

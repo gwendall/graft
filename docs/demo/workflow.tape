@@ -12,7 +12,7 @@ Set TypingSpeed 22ms
 Set Framerate 20
 
 Hide
-Type "node docs/demo/setup-fixture.mjs >/dev/null" Enter
+Type "node docs/demo/setup-fixture.ts >/dev/null" Enter
 Sleep 1.5s
 Type 'export HOME="/tmp/graft-demo/home" GRAFT_CACHE_DIR="/tmp/graft-demo/cache" PATH="/tmp/graft-demo/bin:$PATH" FORCE_COLOR=1' Enter
 Type 'export PS1="\[\e[1;32m\]mobile-app\[\e[0m\] \[\e[1;36m\]❯\[\e[0m\] "' Enter
