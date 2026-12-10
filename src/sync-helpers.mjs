@@ -108,6 +108,13 @@ export function inspectLocalCheckoutState(srcRepoDir, mount) {
       localBranchCommit !== originBranchCommit &&
       isAncestorCommit(srcRepoDir, localBranchCommit, originBranchCommit),
   );
+  const originDivergedFromLocal = Boolean(
+    localBranchCommit &&
+      originBranchCommit &&
+      localBranchCommit !== originBranchCommit &&
+      !originAheadOfLocal &&
+      !isAncestorCommit(srcRepoDir, originBranchCommit, localBranchCommit),
+  );
   const refCommit = originAheadOfLocal
     ? originBranchCommit
     : localBranchCommit || originBranchCommit || tagCommit || rawCommit;
@@ -132,6 +139,9 @@ export function inspectLocalCheckoutState(srcRepoDir, mount) {
     isBare,
     headCommit,
     currentBranch,
+    refBranch,
+    originAheadOfLocal,
+    originDivergedFromLocal,
     get dirtyInFrom() {
       if (cachedDirty === null) {
         cachedDirty = isBare ? [] : getRepoDirtyFiles(srcRepoDir, subPath);
@@ -247,16 +257,24 @@ export function withReadableSource(
       exclude: mount.exclude,
       preload,
     });
-    return fn({ ...snap, srcLabel: `${srcRepoDir}:${mount.from}` }, null);
+    const divergedNote = state.originDivergedFromLocal
+      ? `local "${state.refBranch}" and "origin/${state.refBranch}" have diverged; read from local "${state.refBranch}" (reconcile your upstream checkout)`
+      : null;
+    return fn({ ...snap, srcLabel: `${srcRepoDir}:${mount.from}` }, divergedNote);
   }
 
   if (state.cleanRef) {
     const reason = state.isBare
       ? `local upstream at ${srcRepoDir} is a bare Git repository`
-      : !state.onExpectedRef
-        ? `local checkout is on "${state.currentBranch || "detached HEAD"}"`
-        : `local checkout has uncommitted changes in "${mount.from}"`;
-    const note = `${reason}; read cleanly from Git ref "${state.cleanRef}"${state.isBare ? "" : " (pass --from-local to pull local WIP)"}`;
+      : state.originAheadOfLocal && state.currentBranch === state.refBranch
+        ? `local "${state.refBranch}" is behind "origin/${state.refBranch}"`
+        : !state.onExpectedRef
+          ? `local checkout is on "${state.currentBranch || "detached HEAD"}"`
+          : `local checkout has uncommitted changes in "${mount.from}"`;
+    const divergedSuffix = state.originDivergedFromLocal
+      ? `; note: local "${state.refBranch}" and "origin/${state.refBranch}" have diverged`
+      : "";
+    const note = `${reason}; read cleanly from Git ref "${state.cleanRef}"${divergedSuffix}${state.isBare ? "" : " (pass --from-local to pull local WIP)"}`;
     const snap = readGitTreeSnapshot(srcRepoDir, state.cleanRef, mount.from, {
       include: mount.include,
       exclude: mount.exclude,

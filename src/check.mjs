@@ -103,6 +103,7 @@ export function checkMounts(
         const resolved = resolveSourceRepo(cwd, mount, {
           mountName: name,
           fetchRemote,
+          fromLocal,
           localOverride,
         });
         resolvedVia = resolved.resolvedVia;
@@ -288,7 +289,13 @@ export function doctorMounts(cwd, { fetchRemote = false } = {}) {
       const resolved = resolveSourceRepo(cwd, mount, { mountName: name, fetchRemote: false });
       if (resolved.isLocalCheckout && isGitRepo(resolved.dir)) {
         const st = inspectLocalCheckoutState(resolved.dir, mount);
-        if (!st.onExpectedRef) {
+        if (st.originAheadOfLocal) {
+          localCheckoutWarning = `Local upstream "${st.refBranch}" is behind "origin/${st.refBranch}" (graft reads latest "origin/${st.refBranch}").`;
+          warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
+        } else if (st.originDivergedFromLocal) {
+          localCheckoutWarning = `Local upstream "${st.refBranch}" and "origin/${st.refBranch}" have diverged.`;
+          warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
+        } else if (!st.onExpectedRef) {
           localCheckoutWarning = `Local upstream checkout is on branch "${st.currentBranch}" (mount tracks "${mount.ref || "main"}").`;
           warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
         } else if (st.dirtyInFrom.length > 0) {

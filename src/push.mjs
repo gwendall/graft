@@ -678,9 +678,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         }
 
         // Compute unified baseRef once so Phase 1 validation and Phase 2 worktree creation ALWAYS agree on the exact commit!
-        if (wantRemotePush && isLocalCheckout && upstreamIsGit && hasRemote(srcRepoDir, "origin")) {
-          fetchRemoteBranchIfExists(srcRepoDir, refBranch);
-        }
+        // (`resolveSourceRepo` already fetched `origin/<ref>` non-destructively for linked local checkouts.)
         const trackedCleanRef =
           upstreamIsGit && isLocalCheckout
             ? inspectLocalCheckoutState(srcRepoDir, mount).cleanRef || "HEAD"

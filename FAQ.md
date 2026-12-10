@@ -116,8 +116,9 @@ And because `graft reconcile` compares the remote branch's Git tree hash before 
 
 Three design choices keep `graft` fast even when mounting a 10-file subfolder from a 3 GB monorepo:
 1. **Bare blobless remote cache (`--bare --filter=blob:none`)**: remote clones fetch only Git trees and the exact blobs inside your `mount.from` (never downloading gigabytes of unrelated assets or checking out unused folders on disk). Inspect or prune the cache anytime with `graft cache` / `graft cache clean`.
-2. **Zero-worktree direct Git reads + sparse worktree pushes**: `status`, `check`, `doctor`, and `pull` read directly from Git's object database (`git ls-tree` + `git cat-file --batch`) without creating temporary worktrees on disk. Isolated `push --branch` commits check out only `mount.from` (plus ancestor `.gitignore` / `.gitattributes`) while preserving the full repository tree and never mutating your upstream `.git/config`.
-3. **Zero header churn**: when `mount.commit` advances on `graft pull`, untouched files that already carry a valid `@graft-source` header are never rewritten on disk — keeping PR diffs minimal, `git blame` clean, and dev bundlers idle.
+2. **Remote-first even when locally linked**: `graft link` is purely an optional local accelerator (`graft watch`, `--from-local`, local commits). Whenever you run `graft pull` or `graft status --fetch` on a linked checkout, `graft` non-destructively fetches `origin/<ref>` (without touching your active branch or WIP) and automatically reads `origin/<ref>` if remote is ahead, or your local `<ref>` if you have unpushed local commits.
+3. **Zero-worktree direct Git reads + sparse worktree pushes**: `status`, `check`, `doctor`, and `pull` read directly from Git's object database (`git ls-tree` + `git cat-file --batch`) without creating temporary worktrees on disk. Isolated `push --branch` commits check out only `mount.from` (plus ancestor `.gitignore` / `.gitattributes`) while preserving the full repository tree and never mutating your upstream `.git/config`.
+4. **Zero header churn**: when `mount.commit` advances on `graft pull`, untouched files that already carry a valid `@graft-source` header are never rewritten on disk — keeping PR diffs minimal, `git blame` clean, and dev bundlers idle.
 
 ### What GitHub token permissions does autonomous CI reconciliation need?
 

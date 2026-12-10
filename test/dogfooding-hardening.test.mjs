@@ -173,7 +173,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const upstream = path.join(root, "upstream");
       const consumer = path.join(root, "consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       git(["clone", bare, upstream], root);
       git(["config", "user.name", "Graft Eval"], upstream);
       git(["config", "user.email", "eval@graft.dev"], upstream);
@@ -306,7 +306,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const seed = path.join(root, "seed");
       const consumer = path.join(root, "consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       // Enable Git partial-clone filter on the bare test remote (mirrors GitHub/GitLab/Bitbucket servers!)
       git(["config", "uploadpack.allowFilter", "true"], bare);
       git(["config", "uploadpack.allowAnySHA1InWant", "true"], bare);
@@ -625,7 +625,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       const up = path.join(root, "brackets-up");
       const consumer = path.join(root, "brackets-consumer");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       git(["clone", bare, up], root);
       git(["config", "user.name", "T"], up);
       git(["config", "user.email", "t@t"], up);
@@ -751,6 +751,124 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       else process.env.GRAFT_CACHE_DIR = prevCache;
       if (prevFileRemote === undefined) delete process.env.GRAFT_ALLOW_FILE_REMOTE;
       else process.env.GRAFT_ALLOW_FILE_REMOTE = prevFileRemote;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("linked local checkouts fetch origin/<ref> non-destructively on pull/--fetch (remote-ahead, local-ahead, diverged, offline, and --from-local)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-linked-fetch-"));
+    try {
+      const bare = path.join(root, "origin.git");
+      const localLinked = path.join(root, "local-linked");
+      const otherClone = path.join(root, "other-clone");
+      const consumer = path.join(root, "consumer");
+      fs.mkdirSync(bare, { recursive: true });
+      git(["init", "--bare", "-b", "main"], bare);
+
+      // Seed origin via localLinked
+      git(["clone", bare, localLinked], root);
+      git(["config", "user.name", "Dev A"], localLinked);
+      git(["config", "user.email", "a@graft.dev"], localLinked);
+      git(["checkout", "-B", "main"], localLinked);
+      writeFile(path.join(localLinked, "pkg/sdk.ts"), "export const ver = 1;\n");
+      git(["add", "."], localLinked);
+      git(["commit", "-m", "v1"], localLinked);
+      git(["push", "-u", "origin", "main"], localLinked);
+
+      // Second clone simulates a teammate / GitHub UI PR merge onto origin/main
+      git(["clone", "-b", "main", bare, otherClone], root);
+      git(["config", "user.name", "Dev B"], otherClone);
+      git(["config", "user.email", "b@graft.dev"], otherClone);
+
+      initGitRepo(consumer);
+      addMount(consumer, {
+        name: "sdk",
+        repo: "acme/linked-sdk",
+        local: localLinked,
+        from: "pkg",
+        to: "vendor/sdk",
+      });
+      assert.ok(fs.readFileSync(path.join(consumer, "vendor/sdk/sdk.ts"), "utf8").includes("ver = 1"));
+
+      // Put uncommitted WIP in localLinked (must NEVER be touched by non-destructive fetch!)
+      writeFile(path.join(localLinked, "pkg/sdk.ts"), "export const ver = 999_WIP;\n");
+      const localMainBefore = git(["rev-parse", "refs/heads/main"], localLinked);
+
+      // 1. Remote-ahead: teammate merges v2 onto origin/main while localLinked is stale!
+      writeFile(path.join(otherClone, "pkg/sdk.ts"), "export const ver = 2;\n");
+      git(["add", "."], otherClone);
+      git(["commit", "-m", "v2 merged on GitHub"], otherClone);
+      git(["push", "origin", "main"], otherClone);
+      const remoteV2Sha = git(["rev-parse", "HEAD"], otherClone);
+
+      // Offline status (no --fetch) does zero network calls -> still sees v1
+      assert.equal(checkMounts(consumer, { fetchRemote: false })[0].state, "in-sync");
+
+      // `checkMounts --fetch` fetches origin/main non-destructively and immediately sees `behind`!
+      const [fetchedStatus] = checkMounts(consumer, { fetchRemote: true });
+      assert.equal(fetchedStatus.state, "behind");
+      assert.equal(fetchedStatus.upstreamCommit, remoteV2Sha);
+      assert.match(fetchedStatus.sourceNote || "", /behind "origin\/main"/);
+
+      // `pullMount` pulls v2 from origin/main while leaving localLinked HEAD, branch, and WIP untouched!
+      const [pullV2] = pullMount(consumer, "sdk");
+      assert.equal(pullV2.commit, remoteV2Sha);
+      assert.ok(fs.readFileSync(path.join(consumer, "vendor/sdk/sdk.ts"), "utf8").includes("ver = 2"));
+      assert.equal(git(["rev-parse", "refs/heads/main"], localLinked), localMainBefore);
+      assert.ok(fs.readFileSync(path.join(localLinked, "pkg/sdk.ts"), "utf8").includes("999_WIP"));
+
+      // `doctorMounts` surfaces a clear non-fatal warning that local main is behind origin/main
+      const docBehind = doctorMounts(consumer);
+      assert.equal(docBehind.ok, true);
+      assert.ok(docBehind.warnings.some((w) => w.includes('behind "origin/main"')));
+
+      // 2. `--from-local` skips remote override and reads uncommitted WIP directly!
+      const [wipPull] = pullMount(consumer, "sdk", { fromLocal: true });
+      assert.ok(fs.readFileSync(path.join(consumer, "vendor/sdk/sdk.ts"), "utf8").includes("999_WIP"));
+      assert.ok(wipPull.updated.includes("sdk.ts"));
+
+      // Revert consumer back to v2, fast-forward localLinked to v2, then test local-ahead!
+      pullMount(consumer, "sdk", { force: true });
+      git(["checkout", "--", "pkg/sdk.ts"], localLinked);
+      git(["merge", "--ff-only", "origin/main"], localLinked);
+
+      // 3. Local-ahead: developer commits v3 locally without pushing yet -> pullMount picks local v3!
+      writeFile(path.join(localLinked, "pkg/sdk.ts"), "export const ver = 3_LOCAL;\n");
+      git(["add", "pkg/sdk.ts"], localLinked);
+      git(["commit", "-m", "v3 local unpushed"], localLinked);
+      const localV3Sha = git(["rev-parse", "HEAD"], localLinked);
+
+      const [pullV3] = pullMount(consumer, "sdk");
+      assert.equal(pullV3.commit, localV3Sha);
+      assert.ok(fs.readFileSync(path.join(consumer, "vendor/sdk/sdk.ts"), "utf8").includes("3_LOCAL"));
+
+      // 4. Diverged: teammate pushes v4 to origin/main while localLinked has unpushed v3 -> keeps local v3 + clear warning!
+      writeFile(path.join(otherClone, "pkg/sdk.ts"), "export const ver = 4_REMOTE;\n");
+      git(["add", "."], otherClone);
+      git(["commit", "-m", "v4 remote diverged"], otherClone);
+      git(["push", "origin", "main"], otherClone);
+
+      const [stDiv] = checkMounts(consumer, { fetchRemote: true });
+      assert.equal(stDiv.upstreamCommit, localV3Sha);
+      assert.match(stDiv.sourceNote || "", /have diverged/i);
+      const docDiv = doctorMounts(consumer);
+      assert.equal(docDiv.ok, true);
+      assert.ok(docDiv.warnings.some((w) => w.includes("have diverged")));
+
+      // 5. Offline fallback: remove bare remote -> pullMount still succeeds from local refs without crashing!
+      const hiddenBare = path.join(root, "origin-offline.git");
+      fs.renameSync(bare, hiddenBare);
+      try {
+        writeFile(path.join(localLinked, "pkg/sdk.ts"), "export const ver = 5_OFFLINE;\n");
+        git(["add", "pkg/sdk.ts"], localLinked);
+        git(["commit", "-m", "v5 offline"], localLinked);
+        const [pullOffline] = pullMount(consumer, "sdk");
+        assert.ok(fs.readFileSync(path.join(consumer, "vendor/sdk/sdk.ts"), "utf8").includes("5_OFFLINE"));
+        assert.deepEqual(pullOffline.updated, ["sdk.ts"]);
+      } finally {
+        fs.renameSync(hiddenBare, bare);
+      }
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

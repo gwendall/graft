@@ -266,6 +266,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       const { dir: srcRepoDir, isLocalCheckout, resolvedVia } = resolveSourceRepo(cwd, mount, {
         mountName: name,
         fetchRemote,
+        fromLocal,
         localOverride,
       });
 

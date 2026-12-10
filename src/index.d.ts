@@ -345,7 +345,13 @@ export function threeWayMerge(
 export function resolveSourceRepo(
   cwd: string,
   mount: Partial<GraftMountConfig>,
-  opts?: { mountName?: string; fetchRemote?: boolean; allowClone?: boolean; localOverride?: string | null },
+  opts?: {
+    mountName?: string;
+    fetchRemote?: boolean;
+    allowClone?: boolean;
+    fromLocal?: boolean;
+    localOverride?: string | null;
+  },
 ): { dir: string; isLocalCheckout: boolean; resolvedVia: string };
 export function expandRepoCandidates(repoSpec: string): string[];
 export function detectDefaultBranch(opts?: { localDir?: string | null; repoSpec?: string | null }): string;
