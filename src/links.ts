@@ -2,26 +2,38 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FORBIDDEN_OBJECT_KEYS, writeFileAtomic } from "./files.mjs";
-import { readManifest } from "./manifest.mjs";
+import { FORBIDDEN_OBJECT_KEYS, writeFileAtomic } from "./files.js";
+import { readManifest } from "./manifest.js";
+import type { DoctorReport, GraftMountConfig, ParsedGitRemoteUrl } from "./types.js";
 
-export const LOCAL_LINKS_FILENAME = ".graft.local.json";
+export const LOCAL_LINKS_FILENAME = ".graft.local.json" as const;
 
 const FORBIDDEN_LINK_KEYS = FORBIDDEN_OBJECT_KEYS;
 
-function assertValidLinkKey(key) {
+export interface GlobalLinksFile {
+  version: number;
+  repos: Record<string, string>;
+}
+
+export interface RepoLocalLinksFile {
+  version: number;
+  mounts: Record<string, string>;
+  pushedBranches?: Record<string, Record<string, string>>;
+}
+
+function assertValidLinkKey(key: string): void {
   if (typeof key !== "string" || key.trim().length === 0 || FORBIDDEN_LINK_KEYS.has(key)) {
     throw new Error(`Invalid link key "${String(key)}".`);
   }
 }
 
-export function getConfigRoot() {
+export function getConfigRoot(): string {
   if (process.env.GRAFT_CONFIG_DIR) return process.env.GRAFT_CONFIG_DIR;
   if (process.env.XDG_CONFIG_HOME) return path.join(process.env.XDG_CONFIG_HOME, "graft");
   return path.join(os.homedir(), ".config", "graft");
 }
 
-export function getGlobalLinksPath() {
+export function getGlobalLinksPath(): string {
   return path.join(getConfigRoot(), "links.json");
 }
 
@@ -31,7 +43,7 @@ const SCP_SSH_RE = /^([a-zA-Z0-9._-]+)@([^:/\s]+):(.+)$/;
  * Parses an HTTP(S), SSH, Git, or SCP-style Git remote URL into normalized components
  * without leaking embedded credentials (`user:token@`). Returns `null` for non-URLs or `file://`.
  */
-export function parseGitRemoteUrl(raw) {
+export function parseGitRemoteUrl(raw: unknown): ParsedGitRemoteUrl | null {
   if (!raw || typeof raw !== "string") return null;
   const s = raw.trim();
   if (!s || /^file:\/\//i.test(s)) return null;
@@ -68,7 +80,7 @@ export function parseGitRemoteUrl(raw) {
  * Strips embedded HTTP(S) basic-auth credentials (`user:token@`) or SSH passwords from a remote URL
  * so secrets never leak into `graft.json`, `links.json`, or `@graft-source` headers.
  */
-export function stripUrlCredentials(raw) {
+export function stripUrlCredentials(raw: unknown): string {
   if (!raw || typeof raw !== "string") return "";
   const s = raw.trim();
   if (/^(?:https?|ssh|git):\/\//i.test(s)) {
@@ -93,7 +105,7 @@ export function stripUrlCredentials(raw) {
  * and self-hosted Git URLs/shorthands into a stable, credential-free canonical key
  * so `graft link` and `graft cache` match across HTTPS, `ssh://`, and SCP-style SSH.
  */
-export function normalizeRepoKey(repoSpec) {
+export function normalizeRepoKey(repoSpec: string): string {
   if (!repoSpec || typeof repoSpec !== "string") return "";
   let s = repoSpec.trim();
   if (!s) return "";
@@ -143,23 +155,24 @@ export function normalizeRepoKey(repoSpec) {
   return s.replace(/\.git$/i, "").replace(/\/+$/, "");
 }
 
-export function readGlobalLinks() {
+export function readGlobalLinks(): GlobalLinksFile {
   const fp = getGlobalLinksPath();
-  if (!fs.existsSync(fp)) return { version: 1, repos: Object.create(null) };
-  let parsed;
+  if (!fs.existsSync(fp)) return { version: 1, repos: Object.create(null) as Record<string, string> };
+  let parsed: unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
   } catch (err) {
     throw new Error(`Failed to parse ${fp}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.repos || typeof parsed.repos !== "object" || Array.isArray(parsed.repos)) {
+  const obj = parsed as Record<string, unknown> | null;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || !obj.repos || typeof obj.repos !== "object" || Array.isArray(obj.repos)) {
     throw new Error(`Invalid ${fp}: expected { "version": 1, "repos": { ... } }`);
   }
-  if (parsed.version !== undefined && parsed.version !== 1) {
-    throw new Error(`Unsupported version "${String(parsed.version)}" in ${fp}: expected version 1.`);
+  if (obj.version !== undefined && obj.version !== 1) {
+    throw new Error(`Unsupported version "${String(obj.version)}" in ${fp}: expected version 1.`);
   }
-  const safeRepos = Object.create(null);
-  for (const [k, v] of Object.entries(parsed.repos ?? {})) {
+  const safeRepos: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries((obj.repos as Record<string, unknown>) ?? {})) {
     assertValidLinkKey(k);
     if (typeof v !== "string" || v.trim().length === 0) {
       throw new Error(`Invalid path value for "${k}" in ${fp}: expected a non-empty string.`);
@@ -169,8 +182,8 @@ export function readGlobalLinks() {
   return { version: 1, repos: safeRepos };
 }
 
-export function writeGlobalLinks(data) {
-  const sorted = Object.create(null);
+export function writeGlobalLinks(data: GlobalLinksFile): void {
+  const sorted: Record<string, string> = Object.create(null);
   for (const k of Object.keys(data.repos ?? {}).sort()) {
     assertValidLinkKey(k);
     sorted[k] = data.repos[k];
@@ -178,35 +191,42 @@ export function writeGlobalLinks(data) {
   writeFileAtomic(getGlobalLinksPath(), `${JSON.stringify({ version: 1, repos: sorted }, null, 2)}\n`);
 }
 
-export function readRepoLocalLinks(cwd) {
+export function readRepoLocalLinks(cwd: string): RepoLocalLinksFile {
   const fp = path.join(cwd, LOCAL_LINKS_FILENAME);
-  if (!fs.existsSync(fp)) return { version: 1, mounts: Object.create(null), pushedBranches: Object.create(null) };
-  let parsed;
+  if (!fs.existsSync(fp)) {
+    return {
+      version: 1,
+      mounts: Object.create(null) as Record<string, string>,
+      pushedBranches: Object.create(null) as Record<string, Record<string, string>>,
+    };
+  }
+  let parsed: unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
   } catch (err) {
     throw new Error(`Failed to parse ${fp}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.mounts || typeof parsed.mounts !== "object" || Array.isArray(parsed.mounts)) {
+  const obj = parsed as Record<string, unknown> | null;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || !obj.mounts || typeof obj.mounts !== "object" || Array.isArray(obj.mounts)) {
     throw new Error(`Invalid ${fp}: expected { "version": 1, "mounts": { ... } }`);
   }
-  if (parsed.version !== undefined && parsed.version !== 1) {
-    throw new Error(`Unsupported version "${String(parsed.version)}" in ${fp}: expected version 1.`);
+  if (obj.version !== undefined && obj.version !== 1) {
+    throw new Error(`Unsupported version "${String(obj.version)}" in ${fp}: expected version 1.`);
   }
-  const safeMounts = Object.create(null);
-  for (const [k, v] of Object.entries(parsed.mounts)) {
+  const safeMounts: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(obj.mounts as Record<string, unknown>)) {
     assertValidLinkKey(k);
     if (typeof v !== "string" || v.trim().length === 0) {
       throw new Error(`Invalid path value for "${k}" in ${fp}: expected a non-empty string.`);
     }
     safeMounts[k] = v;
   }
-  const safePushed = Object.create(null);
-  if (parsed.pushedBranches && typeof parsed.pushedBranches === "object" && !Array.isArray(parsed.pushedBranches)) {
-    for (const [mName, branches] of Object.entries(parsed.pushedBranches)) {
+  const safePushed: Record<string, Record<string, string>> = Object.create(null);
+  if (obj.pushedBranches && typeof obj.pushedBranches === "object" && !Array.isArray(obj.pushedBranches)) {
+    for (const [mName, branches] of Object.entries(obj.pushedBranches as Record<string, unknown>)) {
       if (FORBIDDEN_LINK_KEYS.has(mName) || !branches || typeof branches !== "object" || Array.isArray(branches)) continue;
-      const bMap = Object.create(null);
-      for (const [bName, sha] of Object.entries(branches)) {
+      const bMap: Record<string, string> = Object.create(null);
+      for (const [bName, sha] of Object.entries(branches as Record<string, unknown>)) {
         if (!FORBIDDEN_LINK_KEYS.has(bName) && typeof sha === "string") bMap[bName] = sha;
       }
       safePushed[mName] = bMap;
@@ -219,7 +239,7 @@ export function readRepoLocalLinks(cwd) {
  * Adds `.graft.local.json` to this Git clone's private `.git/info/exclude` file
  * so machine-specific paths never pollute `git status` or tracked `.gitignore`.
  */
-export function ensureGitInfoExclude(cwd, entry = LOCAL_LINKS_FILENAME) {
+export function ensureGitInfoExclude(cwd: string, entry: string = LOCAL_LINKS_FILENAME): boolean {
   try {
     const excludeRel = execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], {
       cwd,
@@ -240,7 +260,7 @@ export function ensureGitInfoExclude(cwd, entry = LOCAL_LINKS_FILENAME) {
   }
 }
 
-export function writeRepoLocalLinks(cwd, data) {
+export function writeRepoLocalLinks(cwd: string, data: RepoLocalLinksFile): void {
   const fp = path.join(cwd, LOCAL_LINKS_FILENAME);
   const mounts = data.mounts ?? {};
   const pushedBranches = data.pushedBranches ?? {};
@@ -249,18 +269,18 @@ export function writeRepoLocalLinks(cwd, data) {
     if (fs.existsSync(fp)) fs.unlinkSync(fp);
     return;
   }
-  const sorted = Object.create(null);
+  const sorted: Record<string, string> = Object.create(null);
   for (const k of Object.keys(mounts).sort()) {
     assertValidLinkKey(k);
     sorted[k] = mounts[k];
   }
-  const payload = { version: 1, mounts: sorted };
+  const payload: RepoLocalLinksFile = { version: 1, mounts: sorted };
   if (hasPushed) {
-    const sortedPushed = Object.create(null);
+    const sortedPushed: Record<string, Record<string, string>> = Object.create(null);
     for (const mName of Object.keys(pushedBranches).sort()) {
       const bObj = pushedBranches[mName];
       if (!bObj || Object.keys(bObj).length === 0) continue;
-      const sb = Object.create(null);
+      const sb: Record<string, string> = Object.create(null);
       for (const bName of Object.keys(bObj).sort()) sb[bName] = bObj[bName];
       sortedPushed[mName] = sb;
     }
@@ -270,7 +290,7 @@ export function writeRepoLocalLinks(cwd, data) {
   ensureGitInfoExclude(cwd, LOCAL_LINKS_FILENAME);
 }
 
-export function getLastPushedBranchCommit(cwd, mountName, branch) {
+export function getLastPushedBranchCommit(cwd: string, mountName: string, branch: string): string | null {
   try {
     const data = readRepoLocalLinks(cwd);
     const bMap = data.pushedBranches?.[mountName];
@@ -280,25 +300,26 @@ export function getLastPushedBranchCommit(cwd, mountName, branch) {
   }
 }
 
-export function recordPushedBranchCommit(cwd, mountName, branch, commitSha) {
+export function recordPushedBranchCommit(cwd: string, mountName: string, branch: string, commitSha: string): void {
   if (!mountName || !branch || !commitSha || FORBIDDEN_LINK_KEYS.has(mountName) || FORBIDDEN_LINK_KEYS.has(branch)) {
     return;
   }
   const data = readRepoLocalLinks(cwd);
-  if (!data.pushedBranches) data.pushedBranches = Object.create(null);
-  if (!data.pushedBranches[mountName]) data.pushedBranches[mountName] = Object.create(null);
-  data.pushedBranches[mountName][branch] = commitSha;
+  const pushed = data.pushedBranches ?? Object.create(null);
+  data.pushedBranches = pushed;
+  if (!pushed[mountName]) pushed[mountName] = Object.create(null);
+  pushed[mountName][branch] = commitSha;
   writeRepoLocalLinks(cwd, data);
 }
 
-export function setRepoLocalLink(cwd, mountName, localPath) {
+export function setRepoLocalLink(cwd: string, mountName: string, localPath: string): void {
   assertValidLinkKey(mountName);
   const data = readRepoLocalLinks(cwd);
   data.mounts[mountName] = localPath;
   writeRepoLocalLinks(cwd, data);
 }
 
-export function removeRepoLocalLink(cwd, mountName) {
+export function removeRepoLocalLink(cwd: string, mountName: string): boolean {
   const data = readRepoLocalLinks(cwd);
   let changed = false;
   if (Object.hasOwn(data.mounts, mountName)) {
@@ -321,7 +342,11 @@ export function removeRepoLocalLink(cwd, mountName) {
  * Default scope is machine-global (`~/.config/graft/links.json`); pass `projectLocal: true`
  * to store a per-repo override in `.graft.local.json` (excluded via `.git/info/exclude`).
  */
-export function linkRepo(repoOrMount, localPath, { cwd = process.cwd(), projectLocal = false } = {}) {
+export function linkRepo(
+  repoOrMount: string,
+  localPath: string,
+  { cwd = process.cwd(), projectLocal = false }: { cwd?: string; projectLocal?: boolean } = {},
+): { scope: "machine" | "project-local"; key: string; path: string; warning?: string | null } {
   if (!repoOrMount || !localPath) {
     throw new Error("linkRepo requires <repo-or-mount> and <local-path>.");
   }
@@ -363,7 +388,10 @@ export function linkRepo(repoOrMount, localPath, { cwd = process.cwd(), projectL
   return { scope: "machine", key, path: absLocal, warning };
 }
 
-export function unlinkRepo(repoOrMount, { cwd = process.cwd(), projectLocal = false } = {}) {
+export function unlinkRepo(
+  repoOrMount: string,
+  { cwd = process.cwd(), projectLocal = false }: { cwd?: string; projectLocal?: boolean } = {},
+): { scope: "machine" | "project-local"; key: string; removed: boolean } {
   if (!repoOrMount) throw new Error("unlinkRepo requires <repo-or-mount>.");
   assertValidLinkKey(repoOrMount);
   if (projectLocal) {
@@ -392,7 +420,7 @@ export function unlinkRepo(repoOrMount, { cwd = process.cwd(), projectLocal = fa
   return { scope: "machine", key, removed: existed };
 }
 
-export function listLinks({ cwd = process.cwd() } = {}) {
+export function listLinks({ cwd = process.cwd() }: { cwd?: string } = {}): DoctorReport["links"] {
   const globalData = readGlobalLinks();
   const localData = readRepoLocalLinks(cwd);
   const machine = Object.entries(globalData.repos).map(([repo, dir]) => ({
@@ -412,7 +440,7 @@ export function listLinks({ cwd = process.cwd() } = {}) {
   return { machine, projectLocal, configPath: getGlobalLinksPath() };
 }
 
-function envKeyForMount(mountName) {
+function envKeyForMount(mountName: string): string {
   return `GRAFT_LOCAL_${mountName.replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase()}`;
 }
 
@@ -424,7 +452,12 @@ function envKeyForMount(mountName) {
  * 4. Machine-global `~/.config/graft/links.json` (keyed by canonical repo slug)
  * 5. Optional legacy `mount.local` field in `graft.json`
  */
-export function resolveLocalLink(cwd, mountName, mount, { localOverride = null } = {}) {
+export function resolveLocalLink(
+  cwd: string,
+  mountName: string,
+  mount: Partial<GraftMountConfig>,
+  { localOverride = null }: { localOverride?: string | null } = {},
+): { dir: string; via: string } | null {
   if (localOverride) {
     const candidate = path.resolve(cwd, localOverride);
     if (!fs.existsSync(candidate)) {

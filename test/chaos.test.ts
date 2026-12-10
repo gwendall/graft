@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,15 +15,16 @@ import {
   stampProvenanceHeader,
   stripProvenanceHeader,
   watchMounts,
-} from "../src/index.mjs";
+  type WatchEvent,
+} from "../src/index.js";
 
 process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function initGitRepo(dir) {
+function initGitRepo(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   git(["init", "-b", "main"], dir);
   git(["config", "user.email", "chaos@graft.dev"], dir);
@@ -328,7 +329,7 @@ describe("graft multi-consumer triangle, deletion safety & remote bare clone", (
         to: "vendor/src",
       });
 
-      const events = [];
+      const events: WatchEvent[] = [];
       handle = watchMounts(consumer, { mountName: "src", onEvent: (ev) => events.push(ev) });
       await new Promise((r) => setTimeout(r, 120));
 

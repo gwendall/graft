@@ -5,7 +5,13 @@
  * with automatic ASCII fallback on non-UTF-8 terminals.
  */
 
-export function isColorEnabled(stream = process.stdout) {
+export interface TreeEntry {
+  icon: string;
+  label: string;
+  detail?: string;
+}
+
+export function isColorEnabled(stream: { isTTY?: boolean } = process.stdout): boolean {
   if (process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "") return false;
   if (process.env.FORCE_COLOR !== undefined && process.env.FORCE_COLOR !== "0" && process.env.FORCE_COLOR !== "") {
     return true;
@@ -14,7 +20,7 @@ export function isColorEnabled(stream = process.stdout) {
   return Boolean(stream?.isTTY);
 }
 
-export function isUnicodeEnabled() {
+export function isUnicodeEnabled(): boolean {
   if (process.env.TERM === "dumb") return false;
   if (process.platform === "win32") {
     return Boolean(process.env.WT_SESSION || process.env.TERM_PROGRAM === "vscode" || process.env.ConEmuTask);
@@ -22,11 +28,12 @@ export function isUnicodeEnabled() {
   return true;
 }
 
-export function createStyler(stream = process.stdout) {
+export function createStyler(stream: { isTTY?: boolean } = process.stdout) {
   const color = isColorEnabled(stream);
   const unicode = isUnicodeEnabled();
 
-  const wrap = (open, close) => (text) => (color ? `\x1b[${open}m${text}\x1b[${close}m` : String(text));
+  const wrap = (open: string, close: string) => (text: unknown): string =>
+    color ? `\x1b[${open}m${text}\x1b[${close}m` : String(text);
 
   const c = {
     enabled: color,
@@ -88,7 +95,10 @@ export function createStyler(stream = process.stdout) {
    * Renders a Clack-style aligned tree of child rows.
    * Each entry: `{ icon: string, label: string, detail?: string }`.
    */
-  function formatTree(entries, { indent = "  ", maxItems = 12 } = {}) {
+  function formatTree(
+    entries: TreeEntry[],
+    { indent = "  ", maxItems = 12 }: { indent?: string; maxItems?: number } = {},
+  ): string[] {
     if (!entries || entries.length === 0) return [];
     let visible = entries;
     let hiddenCount = 0;
@@ -97,10 +107,10 @@ export function createStyler(stream = process.stdout) {
       hiddenCount = entries.length - visible.length;
     }
 
-    const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;]*m/g, "");
+    const stripAnsi = (s: unknown): string => String(s).replace(/\x1b\[[0-9;]*m/g, "");
     const maxLabelLen = visible.reduce((m, e) => (e.detail ? Math.max(m, stripAnsi(e.label).length) : m), 0);
 
-    const rows = [];
+    const rows: string[] = [];
     const totalRows = visible.length + (hiddenCount > 0 ? 1 : 0);
     visible.forEach((entry, idx) => {
       const connector = c.dim(idx === totalRows - 1 ? g.last : g.branch);
@@ -117,7 +127,7 @@ export function createStyler(stream = process.stdout) {
     return rows;
   }
 
-  function stateBadge(state) {
+  function stateBadge(state: string): { icon: string; text: string } {
     switch (state) {
       case "in-sync":
         return { icon: c.green(g.ok), text: c.green("in-sync") };

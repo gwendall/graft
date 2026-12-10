@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -7,9 +7,9 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const BIN = fileURLToPath(new URL("../bin/graft.mjs", import.meta.url));
+import { GRAFT_BIN as BIN } from "./_bin.js";
 
-function runCli(args, cwd, { expectStatus = 0 } = {}) {
+function runCli(args: string[], cwd: string, { expectStatus = 0 }: { expectStatus?: number } = {}) {
   try {
     const stdout = execFileSync(process.execPath, [BIN, ...args], {
       cwd,
@@ -19,16 +19,17 @@ function runCli(args, cwd, { expectStatus = 0 } = {}) {
     assert.equal(expectStatus, 0, `Expected exit ${expectStatus}, got 0 for: graft ${args.join(" ")}`);
     return { status: 0, stdout, stderr: "" };
   } catch (err) {
+    const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
     assert.equal(
-      err.status,
+      e.status,
       expectStatus,
-      `Expected exit ${expectStatus}, got ${err.status} for: graft ${args.join(" ")}\nstderr: ${err.stderr}`,
+      `Expected exit ${expectStatus}, got ${e.status} for: graft ${args.join(" ")}\nstderr: ${e.stderr}`,
     );
-    return { status: err.status, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? "") };
+    return { status: e.status, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
   }
 }
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 

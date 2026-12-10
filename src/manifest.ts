@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { FORBIDDEN_OBJECT_KEYS, hasGitPathSegment, isReservedControlPath, writeFileAtomic } from "./files.mjs";
+import { FORBIDDEN_OBJECT_KEYS, hasGitPathSegment, isReservedControlPath, writeFileAtomic } from "./files.js";
+import type { GraftManifest, GraftMountConfig } from "./types.js";
 
-export const MANIFEST_FILENAME = "graft.json";
+export const MANIFEST_FILENAME = "graft.json" as const;
 
-export function manifestPath(cwd) {
+export function manifestPath(cwd: string): string {
   return path.join(cwd, MANIFEST_FILENAME);
 }
 
@@ -13,9 +14,12 @@ export function manifestPath(cwd) {
  * (stopping at the Git repository root or filesystem root).
  * Returns `{ root, hasManifest }` so nested subdirectory invocations work just like `git`/`npm`.
  */
-export function findProjectRoot(startDir, { preferGitRoot = false } = {}) {
+export function findProjectRoot(
+  startDir: string,
+  { preferGitRoot = false }: { preferGitRoot?: boolean } = {},
+): { root: string; hasManifest: boolean } {
   let cur = path.resolve(startDir);
-  let gitRoot = null;
+  let gitRoot: string | null = null;
 
   while (true) {
     if (fs.existsSync(path.join(cur, MANIFEST_FILENAME))) {
@@ -39,10 +43,10 @@ export function findProjectRoot(startDir, { preferGitRoot = false } = {}) {
 const FORBIDDEN_MOUNT_NAMES = FORBIDDEN_OBJECT_KEYS;
 const hasGitSegment = hasGitPathSegment;
 
-export function readManifest(cwd) {
+export function readManifest(cwd: string): GraftManifest {
   const fp = manifestPath(cwd);
   if (!fs.existsSync(fp)) {
-    return { version: 1, mounts: Object.create(null) };
+    return { version: 1, mounts: Object.create(null) as Record<string, GraftMountConfig> };
   }
   const raw = fs.readFileSync(fp, "utf8");
   if (/^<{7}\s/m.test(raw) && /^={7}\r?$/m.test(raw) && /^>{7}\s/m.test(raw)) {
@@ -50,33 +54,35 @@ export function readManifest(cwd) {
       `${fp} contains unresolved Git merge conflict markers. Resolve the conflicts in ${MANIFEST_FILENAME}, then run \`graft pull\` or \`graft check\`.`,
     );
   }
-  let parsed;
+  let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
     throw new Error(`Failed to parse ${fp}: ${err instanceof Error ? err.message : String(err)}`);
   }
+  const parsedObj = parsed as Record<string, unknown> | null;
   if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    !parsed.mounts ||
-    typeof parsed.mounts !== "object" ||
-    Array.isArray(parsed.mounts)
+    !parsedObj ||
+    typeof parsedObj !== "object" ||
+    Array.isArray(parsedObj) ||
+    !parsedObj.mounts ||
+    typeof parsedObj.mounts !== "object" ||
+    Array.isArray(parsedObj.mounts)
   ) {
     throw new Error(`Invalid ${fp}: expected { "version": 1, "mounts": { ... } }`);
   }
-  if (parsed.version !== undefined && parsed.version !== 1) {
-    throw new Error(`Unsupported version "${String(parsed.version)}" in ${fp}: expected version 1.`);
+  if (parsedObj.version !== undefined && parsedObj.version !== 1) {
+    throw new Error(`Unsupported version "${String(parsedObj.version)}" in ${fp}: expected version 1.`);
   }
-  const safeMounts = Object.create(null);
-  for (const [mName, m] of Object.entries(parsed.mounts)) {
+  const safeMounts: Record<string, GraftMountConfig> = Object.create(null);
+  for (const [mName, rawMount] of Object.entries(parsedObj.mounts as Record<string, unknown>)) {
     if (FORBIDDEN_MOUNT_NAMES.has(mName)) {
       throw new Error(`Invalid mount name "${mName}" in ${fp}.`);
     }
-    if (!m || typeof m !== "object" || Array.isArray(m)) {
+    if (!rawMount || typeof rawMount !== "object" || Array.isArray(rawMount)) {
       throw new Error(`Invalid mount "${mName}" in ${fp}: expected object.`);
     }
+    const m = rawMount as Record<string, unknown>;
     if (
       typeof m.from !== "string" ||
       m.from.trim().length === 0 ||
@@ -108,9 +114,10 @@ export function readManifest(cwd) {
     if (m.local !== undefined && (typeof m.local !== "string" || m.local.trim().length === 0)) {
       throw new Error(`Invalid "local" in mount "${mName}" of ${fp}: expected non-empty string.`);
     }
-    for (const listKey of ["include", "exclude", "forked"]) {
-      if (m[listKey] !== undefined) {
-        if (!Array.isArray(m[listKey]) || !m[listKey].every((x) => typeof x === "string")) {
+    for (const listKey of ["include", "exclude", "forked"] as const) {
+      const listVal = m[listKey];
+      if (listVal !== undefined) {
+        if (!Array.isArray(listVal) || !listVal.every((x) => typeof x === "string")) {
           throw new Error(`Invalid "${listKey}" in mount "${mName}" of ${fp}: expected an array of glob strings.`);
         }
       }
@@ -139,9 +146,9 @@ export function readManifest(cwd) {
         throw new Error(`Unsupported repo URL scheme "${m.repo}" in mount "${mName}" of ${fp}.`);
       }
     }
-    const safeFiles = Object.create(null);
+    const safeFiles: Record<string, string> = Object.create(null);
     if (m.files && typeof m.files === "object" && !Array.isArray(m.files)) {
-      for (const [rel, hash] of Object.entries(m.files)) {
+      for (const [rel, hash] of Object.entries(m.files as Record<string, unknown>)) {
         if (
           typeof rel !== "string" ||
           rel.trim().length === 0 ||
@@ -161,13 +168,13 @@ export function readManifest(cwd) {
         safeFiles[rel] = hash;
       }
     }
-    const safeFileCommits = Object.create(null);
+    const safeFileCommits: Record<string, string> = Object.create(null);
     let hasFileCommits = false;
     if (m.fileCommits !== undefined) {
       if (!m.fileCommits || typeof m.fileCommits !== "object" || Array.isArray(m.fileCommits)) {
         throw new Error(`Invalid "fileCommits" in mount "${mName}" of ${fp}: expected an object mapping relative paths to commits.`);
       }
-      for (const [rel, cSha] of Object.entries(m.fileCommits)) {
+      for (const [rel, cSha] of Object.entries(m.fileCommits as Record<string, unknown>)) {
         if (
           typeof rel !== "string" ||
           rel.trim().length === 0 ||
@@ -189,7 +196,7 @@ export function readManifest(cwd) {
       }
     }
     safeMounts[mName] = {
-      ...m,
+      ...(m as unknown as GraftMountConfig),
       files: safeFiles,
       ...(hasFileCommits ? { fileCommits: safeFileCommits } : {}),
     };
@@ -198,22 +205,22 @@ export function readManifest(cwd) {
     }
   }
   return {
-    version: parsed.version ?? 1,
+    version: (parsedObj.version as number | undefined) ?? 1,
     mounts: safeMounts,
   };
 }
 
-export function writeManifest(cwd, manifest) {
-  const sortedMounts = Object.create(null);
+export function writeManifest(cwd: string, manifest: GraftManifest): void {
+  const sortedMounts: Record<string, GraftMountConfig> = Object.create(null);
   for (const name of Object.keys(manifest.mounts).sort()) {
     const m = manifest.mounts[name];
-    const sortedFiles = Object.create(null);
+    const sortedFiles: Record<string, string> = Object.create(null);
     if (m.files) {
       for (const f of Object.keys(m.files).sort()) {
         sortedFiles[f] = m.files[f];
       }
     }
-    const sortedFileCommits = Object.create(null);
+    const sortedFileCommits: Record<string, string> = Object.create(null);
     let hasSortedFileCommits = false;
     if (m.fileCommits) {
       for (const f of Object.keys(m.fileCommits).sort()) {

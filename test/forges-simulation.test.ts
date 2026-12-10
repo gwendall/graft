@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -23,9 +23,11 @@ import {
   readManifest,
   reconcileMounts,
   watchMounts,
-} from "../src/index.mjs";
+  type WatchEvent,
+} from "../src/index.js";
+import { FORGE_SERVER_SCRIPT } from "./_bin.js";
 
-function git(args, cwd, env = undefined) {
+function git(args: string[], cwd: string, env?: NodeJS.ProcessEnv): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -34,22 +36,28 @@ function git(args, cwd, env = undefined) {
   }).trim();
 }
 
-function writeFile(filePath, content) {
+function writeFile(filePath: string, content: string | Buffer): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content);
 }
 
-function initGitRepo(dir, branch = "main") {
+function initGitRepo(dir: string, branch = "main"): void {
   fs.mkdirSync(dir, { recursive: true });
   git(["init", "-b", branch], dir);
   git(["config", "user.name", "Graft Forge Sim"], dir);
   git(["config", "user.email", "sim@graft.dev"], dir);
 }
 
-const FORGE_SERVER_SCRIPT = fileURLToPath(new URL("./_forge-server.mjs", import.meta.url));
+interface SimServerInfo {
+  port: number;
+  baseUrl?: string;
+  url?: string;
+  getStats<T = Record<string, unknown>>(statsPath: string): Promise<T>;
+  close(): Promise<void>;
+}
 
-function spawnSimServer(mode, config = {}) {
-  return new Promise((resolve, reject) => {
+function spawnSimServer(mode: "forge" | "proxy", config: Record<string, unknown> = {}): Promise<SimServerInfo> {
+  return new Promise<SimServerInfo>((resolve, reject) => {
     const child = spawn(process.execPath, [FORGE_SERVER_SCRIPT, mode, JSON.stringify(config)], {
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -65,14 +73,14 @@ function spawnSimServer(mode, config = {}) {
       if (nl !== -1 && !settled) {
         settled = true;
         try {
-          const info = JSON.parse(buf.slice(0, nl));
+          const info = JSON.parse(buf.slice(0, nl)) as { port: number; baseUrl?: string; url?: string };
           resolve({
             ...info,
-            getStats(statsPath) {
+            getStats<T = Record<string, unknown>>(statsPath: string): Promise<T> {
               // Use a fresh direct TCP connection (agent: false) so long synchronous execFileSync
               // Git operations never leave stale pooled keep-alive sockets in undici (Windows CI)
               // and HTTP_PROXY env vars never interfere with localhost stats polling.
-              return new Promise((resStats, rejStats) => {
+              return new Promise<T>((resStats, rejStats) => {
                 const req = http.get(
                   {
                     hostname: "127.0.0.1",
@@ -89,7 +97,7 @@ function spawnSimServer(mode, config = {}) {
                     });
                     resp.on("end", () => {
                       try {
-                        resStats(JSON.parse(body));
+                        resStats(JSON.parse(body) as T);
                       } catch (err) {
                         rejStats(err);
                       }
@@ -99,8 +107,8 @@ function spawnSimServer(mode, config = {}) {
                 req.on("error", rejStats);
               });
             },
-            close() {
-              return new Promise((done) => {
+            close(): Promise<void> {
+              return new Promise<void>((done) => {
                 if (child.exitCode !== null) return done();
                 child.once("close", () => done());
                 child.kill("SIGTERM");
@@ -125,12 +133,19 @@ function spawnSimServer(mode, config = {}) {
   });
 }
 
-async function startGitSmartHttpForge(opts = {}) {
+interface ForgeRequestRecord {
+  method?: string;
+  url: string;
+  authOk: boolean;
+  gitProtocol: string;
+}
+
+async function startGitSmartHttpForge(opts: Record<string, unknown> = {}) {
   const srv = await spawnSimServer("forge", opts);
   return {
     port: srv.port,
-    baseUrl: srv.baseUrl,
-    getRequests: async () => (await srv.getStats("/__forge_stats")).requests,
+    baseUrl: srv.baseUrl!,
+    getRequests: async () => (await srv.getStats<{ requests: ForgeRequestRecord[] }>("/__forge_stats")).requests,
     close: srv.close,
   };
 }
@@ -139,13 +154,17 @@ async function startHttpForwardProxy() {
   const srv = await spawnSimServer("proxy", {});
   return {
     port: srv.port,
-    url: srv.url,
-    getProxiedRequests: async () => (await srv.getStats("/__proxy_stats")).proxiedRequests,
+    url: srv.url!,
+    getProxiedRequests: async () => (await srv.getStats<{ proxiedRequests: number }>("/__proxy_stats")).proxiedRequests,
     close: srv.close,
   };
 }
 
-function seedBareRepo(barePath, files, { allowFilter = true, defaultBranch = "main" } = {}) {
+function seedBareRepo(
+  barePath: string,
+  files: Record<string, string | Buffer>,
+  { allowFilter = true, defaultBranch = "main" }: { allowFilter?: boolean; defaultBranch?: string } = {},
+): string {
   fs.mkdirSync(barePath, { recursive: true });
   git(["init", "--bare", "-b", defaultBranch], barePath);
   git(["config", "http.receivepack", "true"], barePath);
@@ -598,7 +617,7 @@ describe("multi-forge simulation harness: GitHub Enterprise, GitLab subgroups, B
       const dirtyDst = path.join(consWatch, "vendor/w/dirty.ts");
       fs.writeFileSync(dirtyDst, fs.readFileSync(dirtyDst, "utf8").replace("d = 1", "d = 999_LOCAL"));
 
-      const events = [];
+      const events: WatchEvent[] = [];
       const handle = watchMounts(consWatch, {
         mountName: "w",
         pollIntervalMs: 80,

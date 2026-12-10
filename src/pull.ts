@@ -15,7 +15,7 @@ import {
   normalizePosixRel,
   removeEmptyParents,
   writeFileAtomic,
-} from "./files.mjs";
+} from "./files.js";
 import {
   assertSafeGitRef,
   assertSafeRepoSpec,
@@ -29,21 +29,21 @@ import {
   threeWayMerge,
   withCacheLocks,
   withRepoLock,
-} from "./git.mjs";
+} from "./git.js";
 import {
   readRepoLocalLinks,
   removeRepoLocalLink,
   resolveLocalLink,
   setRepoLocalLink,
   writeRepoLocalLinks,
-} from "./links.mjs";
-import { manifestPath, readManifest, writeManifest } from "./manifest.mjs";
+} from "./links.js";
+import { manifestPath, readManifest, writeManifest } from "./manifest.js";
 import {
   hasConflictMarkers,
   hasExpectedProvenanceHeader,
   hashCanonicalBuffer,
   isBinaryBuffer,
-} from "./provenance.mjs";
+} from "./provenance.js";
 import {
   assertNoManifestOverlaps,
   assertNoMountOverlap,
@@ -52,12 +52,13 @@ import {
   readCanonicalText,
   resolveMountNames,
   withReadableSource,
-} from "./sync-helpers.mjs";
+} from "./sync-helpers.js";
+import type { AddMountOptions, PullMountOptions, PullMountResult } from "./types.js";
 
 /**
  * Registers a new source mount in `graft.json` and immediately pulls it.
  */
-export function addMount(cwd, opts) {
+export function addMount(cwd: string, opts: AddMountOptions): PullMountResult[] {
   if (typeof cwd !== "string" || !opts || typeof opts !== "object") {
     throw new Error("addMount expects (cwd: string, options: { name, from, to, repo?, local?, ref?, ... }).");
   }
@@ -126,7 +127,7 @@ export function addMount(cwd, opts) {
 
     // If caller passed a local filesystem path in `repo`, store it privately in `.graft.local.json`
     // and derive a portable repo slug so machine paths never leak into committed `graft.json`.
-    if (local && repoIsLocalPath && path.resolve(cwd, local) !== path.resolve(cwd, repo)) {
+    if (local && repoIsLocalPath && repo && path.resolve(cwd, local) !== path.resolve(cwd, repo)) {
       throw new Error(
         `Conflicting local paths passed in both --repo ("${repo}") and --local ("${local}"). Pass a portable repo slug for --repo (e.g. owner/repo) alongside --local.`,
       );
@@ -137,7 +138,7 @@ export function addMount(cwd, opts) {
       throw new Error(`Local upstream path does not exist: ${absLocal}`);
     }
 
-    let resolvedRepo = repoIsLocalPath ? null : repo;
+    let resolvedRepo: string | null = repoIsLocalPath ? null : (repo ?? null);
     if (!resolvedRepo && absLocal) {
       const detectedSlug = isGitRepo(absLocal) ? detectRepoSlug(absLocal) : null;
       const safeSlug =
@@ -150,13 +151,14 @@ export function addMount(cwd, opts) {
         .replace(/^-+/, "");
       resolvedRepo = safeSlug || fallbackSlug || "local-repo";
     }
+    const finalRepo = resolvedRepo || "local-repo";
 
     const detectedLocalDir =
       absLocal ||
-      resolveLocalLink(cwd, name, { repo: resolvedRepo })?.dir ||
+      resolveLocalLink(cwd, name, { repo: finalRepo })?.dir ||
       null;
     const resolvedRef =
-      ref || detectDefaultBranch({ localDir: detectedLocalDir, repoSpec: resolvedRepo }) || "main";
+      ref || detectDefaultBranch({ localDir: detectedLocalDir, repoSpec: finalRepo }) || "main";
 
     try {
       if (effectiveLocal) {
@@ -164,7 +166,7 @@ export function addMount(cwd, opts) {
       }
 
       manifest.mounts[name] = {
-        repo: resolvedRepo,
+        repo: finalRepo,
         ...(saveLocal && effectiveLocal ? { local: effectiveLocal } : {}),
         from: cleanFrom,
         to: cleanTo,
@@ -199,7 +201,11 @@ export function addMount(cwd, opts) {
 /**
  * Removes a mount from `graft.json` and `.graft.local.json`, optionally deleting synced files.
  */
-export function removeMount(cwd, mountName, { deleteFiles = false } = {}) {
+export function removeMount(
+  cwd: string,
+  mountName: string,
+  { deleteFiles = false }: { deleteFiles?: boolean } = {},
+): { name: string; to: string; deletedFiles: number } {
   return withRepoLock(cwd, () => {
     const manifest = readManifest(cwd);
     if (!mountName || !Object.hasOwn(manifest.mounts, mountName)) {
@@ -212,7 +218,7 @@ export function removeMount(cwd, mountName, { deleteFiles = false } = {}) {
       const dstRoot = assertSafeSubpath(cwd, mount.to, "mount.to");
       assertNoSymlinkSegments(cwd, dstRoot, "mount.to");
       // Pre-validate ALL tracked file paths before unlinking anything (zero partial deletions!)
-      const toUnlink = [];
+      const toUnlink: Array<{ rel: string; fp: string }> = [];
       for (const rel of Object.keys(mount.files ?? {})) {
         const fp = assertSafeSubpath(dstRoot, rel, "mount.files entry");
         assertNoSymlinkSegments(cwd, fp, "mount.files entry");
@@ -238,14 +244,28 @@ export function removeMount(cwd, mountName, { deleteFiles = false } = {}) {
  * Pulls upstream files for one or all mounts with safe 3-way merge, case-only rename safety,
  * and file <-> directory replacement handling.
  */
-export function pullMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
+interface InternalPullOptions extends PullMountOptions {
+  initialAdd?: boolean;
+}
+
+export function pullMount(cwd: string, mountName?: string | null, opts?: PullMountOptions): PullMountResult[];
+export function pullMount(cwd: string, opts: PullMountOptions): PullMountResult[];
+export function pullMount(
+  cwd: string,
+  mountNameOrOpts: string | PullMountOptions | null = null,
+  maybeOpts: PullMountOptions = {},
+): PullMountResult[] {
   return withRepoLock(cwd, () => pullMountInternal(cwd, mountNameOrOpts, maybeOpts));
 }
 
-function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
-  const isOptsSecond = mountNameOrOpts && typeof mountNameOrOpts === "object";
+function pullMountInternal(
+  cwd: string,
+  mountNameOrOpts: string | InternalPullOptions | null = null,
+  maybeOpts: InternalPullOptions = {},
+): PullMountResult[] {
+  const isOptsSecond = mountNameOrOpts !== null && typeof mountNameOrOpts === "object";
   const mountName = isOptsSecond ? (mountNameOrOpts.mountName ?? null) : mountNameOrOpts;
-  const opts = isOptsSecond ? mountNameOrOpts : maybeOpts;
+  const opts: InternalPullOptions = isOptsSecond ? mountNameOrOpts : maybeOpts;
   const {
     fetchRemote = true,
     force = false,
@@ -257,7 +277,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   const manifest = readManifest(cwd);
   assertNoManifestOverlaps(manifest);
   const names = resolveMountNames(manifest, mountName);
-  const results = [];
+  const results: PullMountResult[] = [];
 
   for (const name of names) {
     const mount = manifest.mounts[name];
@@ -284,8 +304,8 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
           const upstreamCommit = source.commit || "local";
           const prevCommit = mount.commit ?? null;
-          const prevFiles = mount.files ?? {};
-          const prevFileCommits = mount.fileCommits ?? Object.create(null);
+          const prevFiles: Record<string, string> = mount.files ?? {};
+          const prevFileCommits: Record<string, string> = mount.fileCommits ?? Object.create(null);
           const upstreamRelFiles = source.files;
           const upstreamSet = new Set(upstreamRelFiles);
 
@@ -356,29 +376,29 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           // Ensure destination folder exists even when upstream folder is empty or 100% excluded
           fs.mkdirSync(dstRoot, { recursive: true });
 
-          const updated = [];
-          const merged = [];
-          const conflicts = [];
-          const keptLocal = [];
-          const removed = [];
-          const nextFiles = Object.create(null);
-          const nextFileCommits = Object.create(null);
-          const ensuredBaseCommits = new Set();
+          const updated: string[] = [];
+          const merged: string[] = [];
+          const conflicts: string[] = [];
+          const keptLocal: string[] = [];
+          const removed: string[] = [];
+          const nextFiles: Record<string, string> = Object.create(null);
+          const nextFileCommits: Record<string, string> = Object.create(null);
+          const ensuredBaseCommits = new Set<string>();
           let hasDeferredConflict = false;
 
           // Step 1: Pre-validate ALL case-only renames (`Foo.ts` -> `foo.ts` and `Components/*` -> `components/*`)
           // BEFORE moving any files, and stage with atomic rollback on error!
-          const upstreamLowerMap = new Map();
+          const upstreamLowerMap = new Map<string, string>();
           for (const rel of upstreamRelFiles) {
             const lower = rel.toLowerCase();
             if (!upstreamLowerMap.has(lower)) upstreamLowerMap.set(lower, rel);
           }
-          const effectivePrevFiles = Object.assign(Object.create(null), prevFiles);
-          const effectivePrevFileCommits = Object.assign(Object.create(null), prevFileCommits);
-          const caseRenamedOldPaths = new Set();
-          const caseRenamedFrom = new Map();
-          const blockedCaseRenames = new Map(); // newRel -> oldRel
-          const caseRenamePlans = [];
+          const effectivePrevFiles: Record<string, string> = Object.assign(Object.create(null), prevFiles);
+          const effectivePrevFileCommits: Record<string, string> = Object.assign(Object.create(null), prevFileCommits);
+          const caseRenamedOldPaths = new Set<string>();
+          const caseRenamedFrom = new Map<string, string>();
+          const blockedCaseRenames = new Map<string, string>(); // newRel -> oldRel
+          const caseRenamePlans: Array<{ oldRel: string; newRel: string; oldDst: string; newDst: string }> = [];
 
           for (const oldRel of Object.keys(prevFiles)) {
             if (upstreamSet.has(oldRel)) continue;
@@ -444,7 +464,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           }
 
           // Filter out directory-case renames that are blocked by an untracked or kept-local sibling on APFS/NTFS
-          const readyCaseRenames = [];
+          const readyCaseRenames: Array<{ oldRel: string; newRel: string; oldDst: string; newDst: string }> = [];
           for (const plan of caseRenamePlans) {
             const blocker = findDirCaseBlocker(dstRoot, plan.oldRel, plan.newRel, vacatingSet);
             if (blocker) {
@@ -464,7 +484,14 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           }
 
           // Execute staging, Step 2 deletions, and restore with atomic rollback if anything throws!
-          const stagedCaseRenames = [];
+          const stagedCaseRenames: Array<{
+            oldRel: string;
+            newRel: string;
+            oldDst: string;
+            newDst: string;
+            tmpDst: string;
+            restored: boolean;
+          }> = [];
           try {
             for (const plan of readyCaseRenames) {
               const tmpDst = path.join(
@@ -553,7 +580,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           // Step 3: Add, update, or 3-way merge all upstream files
           for (const rel of upstreamRelFiles) {
             if (blockedCaseRenames.has(rel)) {
-              const oldRel = blockedCaseRenames.get(rel);
+              const oldRel = blockedCaseRenames.get(rel)!;
               conflicts.push(rel);
               hasDeferredConflict = true;
               if (Object.hasOwn(prevFiles, oldRel)) {
@@ -825,7 +852,7 @@ function pullMountInternal(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             mount.commit = upstreamCommit;
           }
           const finalCommit = mount.commit;
-          const sparseCommits = Object.create(null);
+          const sparseCommits: Record<string, string> = Object.create(null);
           let hasSparse = false;
           for (const [f, cSha] of Object.entries(nextFileCommits)) {
             if (Object.hasOwn(nextFiles, f) && cSha && cSha !== finalCommit) {

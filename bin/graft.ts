@@ -2,8 +2,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { isLocalRepoPath } from "../src/files.mjs";
-import { createStyler } from "../src/ui.mjs";
+import { isLocalRepoPath } from "../src/files.js";
+import { createStyler, type TreeEntry } from "../src/ui.js";
 import {
   addMount,
   checkMounts,
@@ -20,15 +20,19 @@ import {
   removeMount,
   unlinkRepo,
   watchMounts,
-} from "../src/index.mjs";
+  type ReconcileMode,
+} from "../src/index.js";
 
-const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const PKG_URL = fs.existsSync(new URL("../../package.json", import.meta.url))
+  ? new URL("../../package.json", import.meta.url)
+  : new URL("../package.json", import.meta.url);
+const VERSION: string = (JSON.parse(fs.readFileSync(PKG_URL, "utf8")) as { version: string }).version;
 const ui = createStyler(process.stdout);
 const uiErr = createStyler(process.stderr);
 
-function printHelp() {
+function printHelp(): void {
   const { c, g } = ui;
-  const cmd = (name, args) => `  ${c.bold(c.cyan(`graft ${name}`))} ${args}`;
+  const cmd = (name: string, args: string): string => `  ${c.bold(c.cyan(`graft ${name}`))} ${args}`;
   console.log(`${c.bold(`graft`)} ${c.dim(`v${VERSION}`)} ${c.dim(g.dot)} Network-first source-synced vendoring across Git repos ${c.dim("(zero local clone required)")}
 
 ${c.bold("Usage")}
@@ -97,7 +101,7 @@ const VALUE_FLAGS = new Set([
   "verify",
 ]);
 
-const COMMAND_ALLOWED_FLAGS = {
+const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
   add: new Set(["cwd", "repo", "local", "from", "to", "ref", "mode", "include", "exclude", "fork", "no-header", "save-local", "from-local", "force", "help"]),
   remove: new Set(["cwd", "delete-files", "help"]),
   rm: new Set(["cwd", "delete-files", "help"]),
@@ -115,9 +119,12 @@ const COMMAND_ALLOWED_FLAGS = {
   doctor: new Set(["cwd", "fetch", "json", "help"]),
 };
 
-function parseFlags(argv) {
-  const positional = [];
-  const flags = Object.create(null);
+type FlagValue = boolean | string | string[];
+type FlagsMap = Record<string, FlagValue>;
+
+function parseFlags(argv: string[]): { positional: string[]; flags: FlagsMap } {
+  const positional: string[] = [];
+  const flags: FlagsMap = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") {
@@ -161,7 +168,8 @@ function parseFlags(argv) {
           if (!REPEATABLE_VALUE_FLAGS.has(key)) {
             throw new Error(`Option --${key} cannot be specified more than once.`);
           }
-          flags[key] = Array.isArray(flags[key]) ? [...flags[key], val] : [flags[key], val];
+          const prev = flags[key];
+          flags[key] = Array.isArray(prev) ? [...prev, val] : [String(prev), val];
         } else {
           flags[key] = val;
         }
@@ -184,7 +192,8 @@ function parseFlags(argv) {
           if (!REPEATABLE_VALUE_FLAGS.has(key)) {
             throw new Error(`Option --${key} cannot be specified more than once.`);
           }
-          flags[key] = Array.isArray(flags[key]) ? [...flags[key], next] : [flags[key], next];
+          const prev = flags[key];
+          flags[key] = Array.isArray(prev) ? [...prev, next] : [String(prev), next];
         } else {
           flags[key] = next;
         }
@@ -210,7 +219,7 @@ function parseFlags(argv) {
   return { positional, flags };
 }
 
-const COMMAND_MAX_POSITIONAL = {
+const COMMAND_MAX_POSITIONAL: Record<string, number> = {
   add: 1,
   remove: 1,
   rm: 1,
@@ -228,7 +237,7 @@ const COMMAND_MAX_POSITIONAL = {
   doctor: 0,
 };
 
-function validateCommandFlags(cmd, flags, extraPositional = []) {
+function validateCommandFlags(cmd: string, flags: FlagsMap, extraPositional: string[] = []): void {
   const allowed = Object.hasOwn(COMMAND_ALLOWED_FLAGS, cmd) ? COMMAND_ALLOWED_FLAGS[cmd] : null;
   if (allowed) {
     for (const key of Object.keys(flags)) {
@@ -243,13 +252,16 @@ function validateCommandFlags(cmd, flags, extraPositional = []) {
   }
 }
 
-function toArray(val) {
+function toArray(val: FlagValue | undefined): string[] | undefined {
   if (!val || val === true) return undefined;
   return Array.isArray(val) ? val : [val];
 }
 
-function resolveCommandRoot(flags, { preferGitRoot = false } = {}) {
-  let startDir;
+function resolveCommandRoot(
+  flags: FlagsMap,
+  { preferGitRoot = false }: { preferGitRoot?: boolean } = {},
+): { cwd: string; hasManifest: boolean } {
+  let startDir: string;
   if (flags.cwd) {
     startDir = path.resolve(String(flags.cwd));
     if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
@@ -296,13 +308,13 @@ function main() {
       name,
       repo: resolvedRepoArg,
       local: localOverride ?? undefined,
-      from: typeof flags.from === "string" ? flags.from : undefined,
-      to: typeof flags.to === "string" ? flags.to : undefined,
+      from: (typeof flags.from === "string" ? flags.from : undefined) as string,
+      to: (typeof flags.to === "string" ? flags.to : undefined) as string,
       ref: typeof flags.ref === "string" ? flags.ref : undefined,
       include: toArray(flags.include),
       exclude: toArray(flags.exclude),
       forked: toArray(flags.fork),
-      mode: typeof flags.mode === "string" ? flags.mode : undefined,
+      mode: (typeof flags.mode === "string" ? flags.mode : undefined) as "both" | "pull" | undefined,
       header: !flags["no-header"],
       saveLocal: Boolean(flags["save-local"]),
       fromLocal: Boolean(flags["from-local"]),
@@ -436,7 +448,7 @@ function main() {
         console.log(
           `${icon} ${c.bold(r.name)}  ${summary} ${c.dim(`@ ${r.commit.slice(0, 7)} (${r.resolvedVia})`)}`,
         );
-        const rows = [];
+        const rows: TreeEntry[] = [];
         for (const f of r.updated) rows.push({ icon: c.cyan(g.down), label: f, detail: "updated" });
         for (const f of r.merged) rows.push({ icon: c.green(g.merge), label: f, detail: "3-way merged" });
         for (const f of r.removed) rows.push({ icon: c.red(g.del), label: f, detail: "removed" });
@@ -482,7 +494,7 @@ function main() {
           console.log(`${c.green(g.ok)} ${c.bold(r.name)}  ${c.green("in-sync")} ${c.dim("(nothing to push)")}`);
           continue;
         }
-        const meta = [];
+        const meta: string[] = [];
         if (r.isolatedWorktree) meta.push("isolated worktree");
         if (r.remotePushed) meta.push("remote pushed");
         else if (r.remoteUpToDate) meta.push("remote up-to-date");
@@ -491,7 +503,7 @@ function main() {
         const icon = r.dryRun ? c.yellow(g.fork) : c.green(g.ok);
         const suffix = meta.length ? ` ${c.dim(`(${meta.join(` ${g.dot} `)})`)}` : "";
         console.log(`${icon} ${c.bold(r.name)}  ${verb}${target}${suffix}`);
-        const rows = [];
+        const rows: TreeEntry[] = [];
         for (const f of r.pushed) rows.push({ icon: c.cyan(g.up), label: f, detail: "modified" });
         for (const f of r.added) rows.push({ icon: c.green(g.add), label: f, detail: "added" });
         for (const f of r.deleted) rows.push({ icon: c.red(g.del), label: f, detail: "deleted" });
@@ -532,7 +544,7 @@ function main() {
     const name = positional[1] ?? null;
     const wantRemote = Boolean(flags.remote);
     const report = reconcileMounts(cwd, name, {
-      mode: typeof flags.mode === "string" ? flags.mode : "both",
+      mode: (typeof flags.mode === "string" ? flags.mode : "both") as ReconcileMode,
       branchPrefix: typeof flags["branch-prefix"] === "string" ? flags["branch-prefix"] : "graft/reconcile",
       commitMessage: typeof flags.commit === "string" ? flags.commit : null,
       remote: wantRemote,
@@ -553,7 +565,7 @@ function main() {
         const isWarn = m.action === "skipped" || Boolean(m.reason && m.reason.includes("aborted"));
         const icon = isErr ? c.red(g.fail) : isWarn ? c.yellow(g.warn) : c.green(g.ok);
         const actionStyled = isErr ? c.red(m.action) : isWarn ? c.yellow(m.action) : c.green(m.action);
-        const meta = [];
+        const meta: string[] = [];
         if (m.push?.branch) meta.push(`branch: ${m.push.branch}`);
         if (m.push?.remotePushed) meta.push("remote pushed");
         else if (m.push?.remoteUpToDate) meta.push("remote up-to-date");
@@ -561,7 +573,7 @@ function main() {
         console.log(
           `${icon} ${c.bold(m.name)}  ${c.dim(m.initialState)} ${c.dim(g.arrowR)} ${actionStyled}${metaStr}`,
         );
-        const rows = [];
+        const rows: TreeEntry[] = [];
         if (m.pull) {
           for (const f of m.pull.updated) rows.push({ icon: c.cyan(g.down), label: f, detail: "updated" });
           for (const f of m.pull.merged) rows.push({ icon: c.green(g.merge), label: f, detail: "3-way merged" });
@@ -610,7 +622,7 @@ function main() {
         const badge = stateBadge(displayState);
         const refMeta = `${r.to} ${g.arrowL} ${r.repo}:${r.from}@${(r.lockedCommit || "none").slice(0, 7)} (${r.resolvedVia || "offline"})`;
         console.log(`${badge.icon} ${c.bold(r.name)}  ${badge.text}  ${c.dim(refMeta)}`);
-        const rows = [];
+        const rows: TreeEntry[] = [];
         for (const f of r.localConflicted) rows.push({ icon: c.red(g.fail), label: c.red(f), detail: "conflicted" });
         for (const f of r.localModified) rows.push({ icon: c.yellow(g.mod), label: f, detail: "modified locally" });
         for (const f of r.localAdded) rows.push({ icon: c.green(g.add), label: f, detail: "added locally" });

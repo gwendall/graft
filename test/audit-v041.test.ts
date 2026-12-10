@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -21,18 +21,17 @@ import {
   stripProvenanceHeader,
   threeWayMerge,
   watchMounts,
-} from "../src/index.mjs";
+} from "../src/index.js";
 
-const BIN = path.resolve(import.meta.dirname, "../bin/graft.mjs");
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version;
+import { GRAFT_BIN as BIN, PKG_VERSION } from "./_bin.js";
 
 process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function initGitRepo(dir, { bare = false } = {}) {
+function initGitRepo(dir: string, { bare = false }: { bare?: boolean } = {}): void {
   fs.mkdirSync(dir, { recursive: true });
   if (bare) {
     git(["init", "--bare", "-b", "main"], dir);
@@ -43,12 +42,12 @@ function initGitRepo(dir, { bare = false } = {}) {
   git(["config", "user.email", "audit@graft.local"], dir);
 }
 
-function writeFile(filePath, content) {
+function writeFile(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, "utf8");
 }
 
-function wait(ms) {
+function wait(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
@@ -191,7 +190,7 @@ describe("audit hardening regressions (security, reconcile, forked, globs, prove
       assert.equal(res.hasConflicts, true);
       assert.equal(res.pushedUpstream, false);
       assert.equal(res.verification, null);
-      const mA = res.mounts.find((m) => m.name === "a");
+      const mA = res.mounts.find((m) => m.name === "a")!;
       assert.equal(mA.action, "skipped");
       assert.match(mA.reason || "", /conflict/i);
       // Confirm nothing was pushed to bareA!

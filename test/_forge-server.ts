@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -43,7 +44,7 @@ if (mode === "proxy") {
     proxiedRequests += 1;
     let target;
     try {
-      target = new URL(clientReq.url);
+      target = new URL(clientReq.url || "");
     } catch {
       clientRes.writeHead(400, { Connection: "close" });
       clientRes.end("Bad Proxy URL\n");
@@ -77,7 +78,7 @@ if (mode === "proxy") {
 
   server.keepAliveTimeout = 60_000;
   server.listen(0, "127.0.0.1", () => {
-    const { port } = server.address();
+    const { port } = server.address() as AddressInfo;
     process.stdout.write(`${JSON.stringify({ port, url: `http://127.0.0.1:${port}` })}\n`);
   });
 } else {
@@ -85,7 +86,7 @@ if (mode === "proxy") {
   const reposRoot = config.reposRoot;
   const pathPrefix = config.pathPrefix || "";
   const requireBasicAuth = config.requireBasicAuth || null;
-  const requests = [];
+  const requests: Array<{ method?: string; url: string; authOk: boolean; gitProtocol: string | string[] }> = [];
 
   const server = http.createServer((req, res) => {
     req.on("error", () => {});
@@ -143,7 +144,7 @@ if (mode === "proxy") {
     };
 
     const cgi = spawn(backendBin, [], { env: cgiEnv, stdio: ["pipe", "pipe", "pipe"] });
-    const chunks = [];
+    const chunks: Buffer[] = [];
     cgi.stdout.on("data", (d) => chunks.push(d));
     cgi.on("error", (err) => {
       if (!res.headersSent) {
@@ -167,7 +168,7 @@ if (mode === "proxy") {
       const headerText = full.subarray(0, sepIdx).toString("utf8");
       const body = full.subarray(sepIdx + sepLen);
       let statusCode = 200;
-      const headers = {};
+      const headers: Record<string, string> = {};
       for (const line of headerText.split(/\r?\n/)) {
         const colon = line.indexOf(":");
         if (colon === -1) continue;
@@ -189,7 +190,7 @@ if (mode === "proxy") {
 
   server.keepAliveTimeout = 60_000;
   server.listen(0, "127.0.0.1", () => {
-    const { port } = server.address();
+    const { port } = server.address() as AddressInfo;
     process.stdout.write(`${JSON.stringify({ port, baseUrl: `http://127.0.0.1:${port}${pathPrefix}` })}\n`);
   });
 }

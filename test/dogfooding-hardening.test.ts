@@ -1,4 +1,4 @@
-import "./_isolate-env.mjs";
+import "./_isolate-env.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -22,15 +22,15 @@ import {
   readManifest,
   stampProvenanceHeader,
   stripProvenanceHeader,
-} from "../src/index.mjs";
+} from "../src/index.js";
 
-const BIN = fileURLToPath(new URL("../bin/graft.mjs", import.meta.url));
+import { GRAFT_BIN as BIN } from "./_bin.js";
 
-function git(args, cwd) {
+function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function initGitRepo(dir, branch = "main") {
+function initGitRepo(dir: string, branch = "main"): void {
   fs.mkdirSync(dir, { recursive: true });
   git(["init"], dir);
   git(["config", "user.name", "Graft Eval"], dir);
@@ -38,12 +38,12 @@ function initGitRepo(dir, branch = "main") {
   git(["checkout", "-B", branch], dir);
 }
 
-function writeFile(filePath, content, opts = undefined) {
+function writeFile(filePath: string, content: string | Buffer, opts?: fs.WriteFileOptions): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, opts);
 }
 
-function runCli(args, cwd, env = {}) {
+function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): string {
   return execFileSync(process.execPath, [BIN, ...args], {
     cwd,
     encoding: "utf8",
@@ -79,7 +79,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       git(["add", "."], consumer);
       git(["commit", "-m", "add mount"], consumer);
 
-      const initialCommit = readManifest(consumer).mounts.ui.commit;
+      const initialCommit = readManifest(consumer).mounts.ui.commit!;
       const untouchedPath = path.join(consumer, "src/vendor/ui/comp-0.ts");
       const changedPath = path.join(consumer, "src/vendor/ui/comp-7.ts");
       const scriptPath = path.join(consumer, "src/vendor/ui/run.sh");
@@ -492,7 +492,7 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       assert.equal(docJson.ok, true);
       assert.equal(docJson.cache.repoCount, 2);
       assert.equal(docJson.cache.staleLockCount, 1);
-      assert.ok(docJson.warnings.some((w) => w.includes("stale cache lock")));
+      assert.ok(docJson.warnings.some((w: string) => w.includes("stale cache lock")));
 
       // Targeted clean removes only repo A + stale lock, keeps repo B and active lock
       const targetKey = infoJson.repos[0].key;

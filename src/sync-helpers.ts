@@ -9,7 +9,7 @@ import {
   joinSourceRelPath,
   pathsOverlap,
   walkFilteredFiles,
-} from "./files.mjs";
+} from "./files.js";
 import {
   findIgnoredRepoPaths,
   getCurrentBranch,
@@ -20,10 +20,11 @@ import {
   isGitRepo,
   readGitTreeSnapshot,
   resolveRefCommit,
-} from "./git.mjs";
-import { isBinaryBuffer, stampProvenanceHeader, stripProvenanceHeader } from "./provenance.mjs";
+} from "./git.js";
+import { isBinaryBuffer, stampProvenanceHeader, stripProvenanceHeader } from "./provenance.js";
+import type { GraftManifest, GraftMountConfig, SyncUpstreamSource } from "./types.js";
 
-export function assertValidMountName(name) {
+export function assertValidMountName(name: string): void {
   if (
     typeof name !== "string" ||
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) ||
@@ -38,12 +39,16 @@ export function assertValidMountName(name) {
   }
 }
 
-export function readCanonicalText(buf, relPath, { stripHeader = true } = {}) {
+export function readCanonicalText(
+  buf: Buffer,
+  relPath: string,
+  { stripHeader = true }: { stripHeader?: boolean } = {},
+): string {
   const raw = buf.toString("utf8");
   return stripHeader ? stripProvenanceHeader(raw, relPath) : raw;
 }
 
-export function formatForDest(buf, relPath, mount, commit) {
+export function formatForDest(buf: Buffer, relPath: string, mount: GraftMountConfig, commit: string): Buffer {
   if (mount.header === false || isBinaryBuffer(buf)) return buf;
   const sourceRelPath = joinSourceRelPath(mount.from, relPath);
   const stamped = stampProvenanceHeader(buf.toString("utf8"), relPath, {
@@ -54,7 +59,7 @@ export function formatForDest(buf, relPath, mount, commit) {
   return Buffer.from(stamped, "utf8");
 }
 
-export function resolveMountNames(manifest, name) {
+export function resolveMountNames(manifest: GraftManifest, name?: string | null): string[] {
   const names = Object.keys(manifest.mounts);
   if (name) {
     if (!Object.hasOwn(manifest.mounts, name)) {
@@ -65,7 +70,7 @@ export function resolveMountNames(manifest, name) {
   return names;
 }
 
-export function assertNoMountOverlap(manifest, name, cleanTo) {
+export function assertNoMountOverlap(manifest: GraftManifest, name: string, cleanTo: string): void {
   for (const [otherName, otherMount] of Object.entries(manifest.mounts)) {
     if (otherName === name) continue;
     if (pathsOverlap(cleanTo, otherMount.to)) {
@@ -76,7 +81,7 @@ export function assertNoMountOverlap(manifest, name, cleanTo) {
   }
 }
 
-export function assertNoManifestOverlaps(manifest) {
+export function assertNoManifestOverlaps(manifest: GraftManifest): void {
   const names = Object.keys(manifest.mounts);
   for (let i = 0; i < names.length; i++) {
     for (let j = i + 1; j < names.length; j++) {
@@ -89,7 +94,19 @@ export function assertNoManifestOverlaps(manifest) {
   }
 }
 
-export function inspectLocalCheckoutState(srcRepoDir, mount) {
+export interface LocalCheckoutState {
+  isBare: boolean;
+  headCommit: string | null;
+  currentBranch: string | null;
+  refBranch: string;
+  originAheadOfLocal: boolean;
+  originDivergedFromLocal: boolean;
+  readonly dirtyInFrom: string[];
+  onExpectedRef: boolean;
+  cleanRef: string | null;
+}
+
+export function inspectLocalCheckoutState(srcRepoDir: string, mount: GraftMountConfig): LocalCheckoutState {
   const ref = mount.ref || "main";
   const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
   const isBare = isBareGitRepo(srcRepoDir);
@@ -134,7 +151,7 @@ export function inspectLocalCheckoutState(srcRepoDir, mount) {
     ((!originAheadOfLocal && currentBranch === refBranch) ||
       (currentBranch === "HEAD" && Boolean(headCommit && refCommit && headCommit === refCommit)));
   // Compute `git status` lazily so reading from `cleanRef` on a different branch never pays a full working-tree index scan!
-  let cachedDirty = null;
+  let cachedDirty: string[] | null = null;
   return {
     isBare,
     headCommit,
@@ -153,7 +170,7 @@ export function inspectLocalCheckoutState(srcRepoDir, mount) {
   };
 }
 
-function createFsSource(repoDir, mount) {
+function createFsSource(repoDir: string, mount: GraftMountConfig): SyncUpstreamSource {
   const srcRoot = assertSafeSubpath(repoDir, mount.from, "mount.from", { allowRoot: true });
   assertNoSymlinkSegments(repoDir, srcRoot, "mount.from");
   const exists = fs.existsSync(srcRoot) && fs.lstatSync(srcRoot).isDirectory();
@@ -168,7 +185,7 @@ function createFsSource(repoDir, mount) {
       files = files.filter((rel) => !ignoredSet.has(joinSourceRelPath(mount.from, rel)));
     }
   }
-  const isSafeRegularFile = (fp) => {
+  const isSafeRegularFile = (fp: string): boolean => {
     try {
       assertNoSymlinkSegments(repoDir, fp, "source file");
       return fs.lstatSync(fp).isFile();
@@ -215,12 +232,16 @@ function createFsSource(repoDir, mount) {
  * - Uses zero-worktree direct Git tree reads (`git ls-tree` + `git cat-file --batch`) for remote caches, bare repos,
  *   and local checkouts on another branch or with dirty files (hundreds of times faster on large monorepos!).
  */
-export function withReadableSource(
-  srcRepoDir,
-  mount,
-  { isLocalCheckout, fromLocal = false, preload = "filtered" },
-  fn,
-) {
+export function withReadableSource<T>(
+  srcRepoDir: string,
+  mount: GraftMountConfig,
+  {
+    isLocalCheckout,
+    fromLocal = false,
+    preload = "filtered",
+  }: { isLocalCheckout: boolean; fromLocal?: boolean; preload?: "filtered" | "none" },
+  fn: (source: SyncUpstreamSource, sourceNote: string | null) => T,
+): T {
   // Always validate mount.from against traversal / `.git` / NUL bytes upfront
   assertSafeSubpath(srcRepoDir, mount.from, "mount.from", { allowRoot: true });
 

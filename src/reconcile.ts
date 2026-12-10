@@ -1,13 +1,24 @@
 import { spawnSync } from "node:child_process";
-import { checkMounts, pullMount, pushMount } from "./engine.mjs";
-import { PROTECTED_BRANCH_NAMES } from "./files.mjs";
-import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo } from "./git.mjs";
-import { readManifest } from "./manifest.mjs";
+import { checkMounts, pullMount, pushMount } from "./engine.js";
+import { PROTECTED_BRANCH_NAMES } from "./files.js";
+import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo } from "./git.js";
+import { readManifest } from "./manifest.js";
+import type {
+  CheckMountReport,
+  CheckMountState,
+  GraftMountConfig,
+  PullMountResult,
+  ReconcileMode,
+  ReconcileMountResult,
+  ReconcileOptions,
+  ReconcileReport,
+  ReconcileVerificationResult,
+} from "./types.js";
 
-const VALID_MODES = new Set(["both", "pull", "push"]);
+const VALID_MODES = new Set<string>(["both", "pull", "push"]);
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 
-function buildReconcileBranchName(branchPrefix, mountName) {
+function buildReconcileBranchName(branchPrefix: string | undefined, mountName: string): string {
   const cleanPrefix = String(branchPrefix || "graft/reconcile").replace(/^\/+|\/+$/g, "");
   const cleanMount =
     String(mountName || "mount")
@@ -21,7 +32,7 @@ function buildReconcileBranchName(branchPrefix, mountName) {
   return branch;
 }
 
-function buildDefaultCommitMessage(mountName, report) {
+function buildDefaultCommitMessage(mountName: string, report: CheckMountReport): string {
   const count =
     (report.localModified?.length ?? 0) +
     (report.localAdded?.length ?? 0) +
@@ -30,7 +41,7 @@ function buildDefaultCommitMessage(mountName, report) {
   return `chore(graft): reconcile ${mountName}${suffix}`;
 }
 
-function runVerificationCommand(cwd, command) {
+function runVerificationCommand(cwd: string, command: string): ReconcileVerificationResult {
   const res = spawnSync(command, {
     cwd,
     shell: true,
@@ -49,7 +60,7 @@ function runVerificationCommand(cwd, command) {
   };
 }
 
-function didPullChangeLocal(pullResult, prevLockedCommit = null) {
+function didPullChangeLocal(pullResult: PullMountResult | null, prevLockedCommit: string | null = null): boolean {
   if (!pullResult) return false;
   return (
     pullResult.updated.length > 0 ||
@@ -60,7 +71,12 @@ function didPullChangeLocal(pullResult, prevLockedCommit = null) {
   );
 }
 
-function isImmutablePinnedRef(cwd, mountName, mount, localOverride) {
+function isImmutablePinnedRef(
+  cwd: string,
+  mountName: string,
+  mount: Partial<GraftMountConfig>,
+  localOverride: string | null,
+): boolean {
   const ref = String(mount?.ref || "main").trim();
   if (SHA40_RE.test(ref)) return true;
   if (ref.startsWith("refs/tags/")) return true;
@@ -100,8 +116,14 @@ function isImmutablePinnedRef(cwd, mountName, mount, localOverride) {
  * - Never silently propagates local file deletions upstream unless `allowDeletes: true`.
  * - Flags modify/delete divergences as conflicts (exitCode = 2) instead of silently succeeding.
  */
-export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
-  const isOptsSecond = mountNameOrOpts && typeof mountNameOrOpts === "object";
+export function reconcileMounts(cwd: string, mountName?: string | null, opts?: ReconcileOptions): ReconcileReport;
+export function reconcileMounts(cwd: string, opts: ReconcileOptions): ReconcileReport;
+export function reconcileMounts(
+  cwd: string,
+  mountNameOrOpts: string | ReconcileOptions | null = null,
+  maybeOpts: ReconcileOptions = {},
+): ReconcileReport {
+  const isOptsSecond = mountNameOrOpts !== null && typeof mountNameOrOpts === "object";
   const mountName = isOptsSecond ? (mountNameOrOpts.mountName ?? null) : mountNameOrOpts;
   const opts = isOptsSecond ? mountNameOrOpts : maybeOpts;
   const {
@@ -129,8 +151,18 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     localOverride,
   });
 
-  const mountResults = [];
-  const pendingPushes = [];
+  const mountResults: ReconcileMountResult[] = [];
+  const pendingPushes: Array<{
+    idx: number;
+    name: string;
+    targetBranch: string;
+    commitMsg: string;
+    forcePushFlag: boolean;
+    forceFlag: boolean;
+    merged: boolean;
+    pullRes: PullMountResult | null;
+    postState: CheckMountState;
+  }> = [];
   let changedLocal = false;
   let pushedUpstream = false;
   let hasConflicts = false;
@@ -138,10 +170,10 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
   // Phase 1: Pull / 3-way merge locally & plan upstream pushes
   for (const r of initialReports) {
-    const mountConfig = manifest.mounts[r.name] ?? {};
-    const effectiveMode = mountConfig.mode === "pull" && mode === "both" ? "pull" : mode;
+    const mountConfig: Partial<GraftMountConfig> = manifest.mounts[r.name] ?? {};
+    const effectiveMode: ReconcileMode = mountConfig.mode === "pull" && mode === "both" ? "pull" : mode;
 
-    const base = {
+    const base: ReconcileMountResult = {
       name: r.name,
       repo: r.repo,
       from: r.from,
@@ -192,7 +224,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       continue;
     }
 
-    let targetBranch;
+    let targetBranch: string;
     try {
       targetBranch = buildReconcileBranchName(branchPrefix, r.name);
       const refBranch = String(r.ref || "main").replace(/^refs\/heads\//, "");
@@ -218,7 +250,10 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
     };
 
-    const evaluatePushEligibility = (checkReport, pullRes = null) => {
+    const evaluatePushEligibility = (
+      checkReport: CheckMountReport,
+      pullRes: PullMountResult | null = null,
+    ): { eligible: true } | { eligible: false; result: ReconcileMountResult } => {
       if (effectiveMode === "pull") {
         return {
           eligible: false,
@@ -507,7 +542,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
   }
 
   // Phase 2: Run optional `--verify` BEFORE pushing anything upstream!
-  let verification = null;
+  let verification: ReconcileVerificationResult | null = null;
   if (verify && !dryRun && !hasConflicts && !hasErrors && (changedLocal || pendingPushes.length > 0)) {
     verification = runVerificationCommand(cwd, verify);
   }
@@ -559,7 +594,7 @@ export function reconcileMounts(cwd, mountNameOrOpts = null, maybeOpts = {}) {
     }
   }
 
-  let exitCode = 0;
+  let exitCode: 0 | 1 | 2 | 3 = 0;
   if (hasErrors) {
     exitCode = 1;
   } else if (hasConflicts) {

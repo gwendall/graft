@@ -15,7 +15,7 @@ import {
   removeEmptyParents,
   walkFilteredFiles,
   writeFileAtomic,
-} from "./files.mjs";
+} from "./files.js";
 import {
   assertValidBranchName,
   detectDefaultBranch,
@@ -42,19 +42,70 @@ import {
   withCacheLocks,
   withRepoLock,
   withTempWorktree,
-} from "./git.mjs";
-import { getLastPushedBranchCommit, recordPushedBranchCommit } from "./links.mjs";
-import { readManifest, writeManifest } from "./manifest.mjs";
-import { hasConflictMarkers, hashCanonicalBuffer, isBinaryBuffer } from "./provenance.mjs";
+} from "./git.js";
+import { getLastPushedBranchCommit, recordPushedBranchCommit } from "./links.js";
+import { readManifest, writeManifest } from "./manifest.js";
+import { hasConflictMarkers, hashCanonicalBuffer, isBinaryBuffer } from "./provenance.js";
 import {
   formatForDest,
   inspectLocalCheckoutState,
   readCanonicalText,
   resolveMountNames,
   withReadableSource,
-} from "./sync-helpers.mjs";
+} from "./sync-helpers.js";
+import type {
+  GitTreeSnapshot,
+  GraftMountConfig,
+  PushMountOptions,
+  PushMountResult,
+  SyncUpstreamSource,
+} from "./types.js";
 
-function resolvePrUrl(remoteUrl, repoSpec, branch) {
+interface PushFileChange {
+  rel: string;
+  buf: Buffer;
+  hash: string;
+}
+
+type ReadableSnapshotLike = Pick<
+  SyncUpstreamSource | GitTreeSnapshot,
+  "exists" | "hasExactFile" | "prefetch" | "readFile" | "findCaseInsensitiveFile"
+>;
+
+interface PushPlanBase {
+  name: string;
+  mount: GraftMountConfig;
+  srcRepoDir: string;
+  isLocalCheckout: boolean;
+  resolvedVia: string;
+  dstRoot: string;
+  lockedFiles: Record<string, string>;
+  modified: PushFileChange[];
+  added: PushFileChange[];
+  deleted: string[];
+}
+
+type PushPlan =
+  | (PushPlanBase & { noChanges: true })
+  | (PushPlanBase & {
+      noChanges: false;
+      upstreamIsGit: boolean;
+      wantRemotePush: boolean;
+      effectiveCommitMsg: string | null;
+      branchAlreadyCheckedOutHere: boolean;
+      currentUpstreamBranch: string | null;
+      trackedCleanRef: string;
+      upstreamDefaultBranch: string | null;
+      useWorktree: boolean;
+      worktreeBaseRef: string | null;
+      upstreamHeadBeforePush: string;
+    });
+
+function resolvePrUrl(
+  remoteUrl: string | null | undefined,
+  repoSpec: string | null | undefined,
+  branch: string | null | undefined,
+): string | null {
   const direct = formatPrUrl(remoteUrl, branch);
   if (direct) return direct;
   if (!repoSpec) return null;
@@ -65,17 +116,24 @@ function resolvePrUrl(remoteUrl, repoSpec, branch) {
   }
 }
 
-function findStaleUpstreamFiles(source, mount, lockedFiles, modified, added, deleted) {
+function findStaleUpstreamFiles(
+  source: ReadableSnapshotLike,
+  mount: GraftMountConfig,
+  lockedFiles: Record<string, string>,
+  modified: PushFileChange[],
+  added: PushFileChange[],
+  deleted: string[],
+): string[] {
   if (!source.exists) {
     // If mount.from was deleted upstream, every locally-modified file was deleted upstream and is stale!
     return modified.map((m) => m.rel);
   }
   const stripHeader = mount.header !== false;
-  const stale = [];
+  const stale: string[] = [];
   const deletedSet = new Set(deleted);
 
   // Batch-prefetch only the exact files touched by this push (avoids reading untouched files on partial clones)
-  const prefetchRels = [];
+  const prefetchRels: string[] = [];
   for (const item of modified) {
     if (source.hasExactFile(item.rel)) prefetchRels.push(item.rel);
   }
@@ -127,14 +185,23 @@ function findStaleUpstreamFiles(source, mount, lockedFiles, modified, added, del
   return stale;
 }
 
-function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, added, deleted, { upstreamIsGit = false, force = false } = {}) {
+function applyPushDelta(
+  targetRepoDir: string,
+  targetRoot: string,
+  dstRoot: string,
+  mount: GraftMountConfig,
+  modified: PushFileChange[],
+  added: PushFileChange[],
+  deleted: string[],
+  { upstreamIsGit = false, force = false }: { upstreamIsGit?: boolean; force?: boolean } = {},
+): { hasCaseRenames: boolean; touchedRepoPaths: string[]; removedDirPrefixes: string[] } {
   assertNoSymlinkSegments(targetRepoDir, targetRoot, "mount.from");
   const stripHeader = mount.header !== false;
 
   // Detect case-only renames (`Foo.ts` -> `foo.ts`) so Git index updates cleanly on macOS APFS / Windows NTFS (`core.ignorecase=true`)
   const addedLowerMap = new Map(added.map((a) => [a.rel.toLowerCase(), a]));
-  const caseRenamedOld = new Set();
-  const caseRenamedNew = new Set();
+  const caseRenamedOld = new Set<string>();
+  const caseRenamedNew = new Set<string>();
   const deletedSet = new Set(deleted);
 
   // Pre-check directory-case-changing renames BEFORE mutating upstream disk so blocked APFS/NTFS renames fail atomically!
@@ -153,8 +220,8 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
   }
 
   // Pre-check mismatched-case ancestor directories and --force case-colliding existing files BEFORE mutating upstream!
-  const forceCaseReplace = new Map(); // item.rel -> existingCaseRel
-  const vacatingUpstream = new Set(deletedSet);
+  const forceCaseReplace = new Map<string, string>(); // item.rel -> existingCaseRel
+  const vacatingUpstream = new Set<string>(deletedSet);
   if (force) {
     for (const item of [...modified, ...added]) {
       if (!exactPathExists(targetRoot, item.rel)) {
@@ -193,8 +260,8 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
 
   // Pre-check File<->Dir and Dir->File collisions BEFORE mutating any upstream files so failed direct pushes leave upstream untouched!
   if (!force) {
-    const findRemainingInDir = (dirAbs, prefixRel) => {
-      let entries;
+    const findRemainingInDir = (dirAbs: string, prefixRel: string): string | null => {
+      let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dirAbs, { withFileTypes: true });
       } catch {
@@ -245,14 +312,14 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
     }
   }
 
-  const isCaseCollisionSwap = (oldRel, newRel) => {
+  const isCaseCollisionSwap = (oldRel: string, newRel: string): boolean => {
     const o = oldRel.toLowerCase();
     const n = newRel.toLowerCase();
     return o === n || n.startsWith(`${o}/`) || o.startsWith(`${n}/`);
   };
   let hasCaseIndexSwap = false;
-  const touchedRepoPaths = new Set();
-  const removedDirPrefixes = [];
+  const touchedRepoPaths = new Set<string>();
+  const removedDirPrefixes: string[] = [];
   for (const rel of deleted) {
     touchedRepoPaths.add(joinSourceRelPath(mount.from, rel));
     if (added.some((a) => isCaseCollisionSwap(rel, a.rel))) {
@@ -359,7 +426,7 @@ function applyPushDelta(targetRepoDir, targetRoot, dstRoot, mount, modified, add
   };
 }
 
-function stageExactRepoPaths(repoDir, repoPaths) {
+function stageExactRepoPaths(repoDir: string, repoPaths: string[]): void {
   const unique = [...new Set(repoPaths.filter(Boolean))];
   if (unique.length === 0) return;
   const CHUNK = 100;
@@ -381,7 +448,7 @@ function stageExactRepoPaths(repoDir, repoPaths) {
   }
 }
 
-function isTouchedRepoPath(p, touchedSet, removedDirPrefixes) {
+function isTouchedRepoPath(p: string, touchedSet: Set<string>, removedDirPrefixes: string[]): boolean {
   if (touchedSet.has(p)) return true;
   return removedDirPrefixes.some((d) => p === d || p.startsWith(`${d}/`));
 }
@@ -390,8 +457,14 @@ function isTouchedRepoPath(p, touchedSet, removedDirPrefixes) {
  * Pushes local edits made inside a grafted folder cleanly back to the upstream source repo.
  * Uses two-phase pre-validation so multi-mount pushes never partially mutate one mount if another fails.
  */
-export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
-  const isOptsSecond = mountNameOrOpts && typeof mountNameOrOpts === "object";
+export function pushMount(cwd: string, mountName?: string | null, opts?: PushMountOptions): PushMountResult[];
+export function pushMount(cwd: string, opts: PushMountOptions): PushMountResult[];
+export function pushMount(
+  cwd: string,
+  mountNameOrOpts: string | PushMountOptions | null = null,
+  maybeOpts: PushMountOptions = {},
+): PushMountResult[] {
+  const isOptsSecond = mountNameOrOpts !== null && typeof mountNameOrOpts === "object";
   const mountName = isOptsSecond ? (mountNameOrOpts.mountName ?? null) : mountNameOrOpts;
   const opts = isOptsSecond ? mountNameOrOpts : maybeOpts;
   const {
@@ -415,7 +488,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
 
     return withCacheLocks(cacheLockKeys, () => {
       // Phase 1: Validate ALL mounts & compute plans before mutating any upstream file, branch, or remote!
-      const plans = [];
+      const plans: PushPlan[] = [];
       for (const name of names) {
         const mount = manifest.mounts[name];
         const stripHeader = mount.header !== false;
@@ -446,10 +519,10 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         const localRelFiles = walkFilteredFiles(dstRoot, mount);
         const localSet = new Set(localRelFiles);
 
-        const modified = [];
-        const added = [];
-        const deleted = [];
-        const conflicted = [];
+        const modified: PushFileChange[] = [];
+        const added: PushFileChange[] = [];
+        const deleted: string[] = [];
+        const conflicted: string[] = [];
 
         for (const rel of localRelFiles) {
           if (isForkedFile(rel, mount)) continue;
@@ -683,8 +756,8 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           upstreamIsGit && isLocalCheckout
             ? inspectLocalCheckoutState(srcRepoDir, mount).cleanRef || "HEAD"
             : "HEAD";
-        let worktreeBaseRef = null;
-        let existingPrBranchRef = null;
+        let worktreeBaseRef: string | null = null;
+        let existingPrBranchRef: string | null = null;
         if (branch && upstreamIsGit) {
           const remoteExistingBranch = wantRemotePush ? fetchRemoteBranchIfExists(srcRepoDir, branch) : null;
           // Only consult local refs/heads/<branch> for real local checkouts; remote cache (~/.cache/graft) uses origin as sole source of truth!
@@ -765,7 +838,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           });
 
           // Also protect external/teammate commits on an existing target/PR branch (both worktree and direct checkout)!
-          if (existingPrBranchRef) {
+          if (existingPrBranchRef && branch) {
             const prTip = resolveRefCommit(srcRepoDir, existingPrBranchRef);
             const lastOurs = getLastPushedBranchCommit(cwd, name, branch);
             // If `lastOurs` is an ancestor of `prTip` and NO commit between them touched `mount.from`
@@ -775,7 +848,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               (prTip === lastOurs ||
                 (isAncestorCommit(srcRepoDir, lastOurs, prTip) &&
                   (
-                    runGit(["--literal-pathspecs", "diff", "--name-only", lastOurs, prTip, "--", mount.from], srcRepoDir, {
+                    runGit(["--literal-pathspecs", "diff", "--name-only", lastOurs!, prTip!, "--", mount.from], srcRepoDir, {
                       allowFailure: true,
                     }) ?? ""
                   ).trim() === ""));
@@ -821,8 +894,8 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
       }
 
       // Phase 2: Execute validated plans (stacking commits cleanly when multiple mounts share one upstream repo + branch!)
-      const advancedBranchBase = new Map();
-      const results = [];
+      const advancedBranchBase = new Map<string, string>();
+      const results: PushMountResult[] = [];
       for (const plan of plans) {
         const {
           name,
@@ -834,10 +907,9 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           modified,
           added,
           deleted,
-          noChanges,
         } = plan;
 
-        if (noChanges) {
+        if (plan.noChanges) {
           results.push({
             name,
             pushed: [],
@@ -886,7 +958,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         let didCommit = false;
         let remotePushed = false;
         let remoteUpToDate = false;
-        let prUrl = null;
+        let prUrl: string | null = null;
         const ref = mount.ref || "main";
         const refBranch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
         const isProtectedBranch =
@@ -920,7 +992,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
             )
               .split(/\r?\n/)
               .filter(Boolean);
-            if (stagedList.length > 0) {
+            if (stagedList.length > 0 && effectiveCommitMsg) {
               const authorEnv = resolveCommitAuthorEnv(wtDir, cwd);
               if (isPartialClone(wtDir)) {
                 // On `--filter=blob:none` partial clones, regular `git commit` triggers promisor fetches
@@ -1066,7 +1138,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
         }
 
         if (shouldUpdateLock) {
-          const nextLocked = Object.assign(Object.create(null), lockedFiles);
+          const nextLocked: Record<string, string> = Object.assign(Object.create(null), lockedFiles);
           for (const item of [...modified, ...added]) {
             nextLocked[item.rel] = item.hash;
             if (stripHeader && !isBinaryBuffer(item.buf)) {
@@ -1084,7 +1156,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
           if (!upstreamIsGit || !mount.commit || mount.commit === upstreamHeadBeforePush) {
             mount.commit = nextCommit;
             if (mount.fileCommits) {
-              const fc = Object.assign(Object.create(null), mount.fileCommits);
+              const fc: Record<string, string> = Object.assign(Object.create(null), mount.fileCommits);
               for (const item of [...modified, ...added]) delete fc[item.rel];
               for (const rel of deleted) delete fc[rel];
               for (const [k, v] of Object.entries(fc)) {
@@ -1094,7 +1166,7 @@ export function pushMount(cwd, mountNameOrOpts = null, maybeOpts = {}) {
               else delete mount.fileCommits;
             }
           } else {
-            const fc = Object.assign(Object.create(null), mount.fileCommits ?? {});
+            const fc: Record<string, string> = Object.assign(Object.create(null), mount.fileCommits ?? {});
             for (const item of [...modified, ...added]) {
               if (nextCommit && nextCommit !== "local" && nextCommit !== mount.commit) {
                 fc[item.rel] = nextCommit;

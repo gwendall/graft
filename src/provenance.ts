@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
+import type { CommentStyle } from "./types.js";
 
 const MARKER_PREFIX = "@graft-source ";
 const HINT_PREFIX = "Synced by graft. Edit upstream or run `graft push` to send local fixes upstream.";
@@ -33,7 +34,7 @@ const JSX_COMMENT_EXTS = new Set([
   ".mdx",
 ]);
 
-export function commentStyleForFile(relPath) {
+export function commentStyleForFile(relPath: string): CommentStyle | null {
   const ext = path.extname(relPath).toLowerCase();
   if (LINE_COMMENT_EXTS.has(ext)) return "line";
   if (DASH_COMMENT_EXTS.has(ext)) return "dash";
@@ -48,7 +49,7 @@ export function commentStyleForFile(relPath) {
  * Returns true for binary files OR non-UTF-8 text encodings (e.g. Latin-1 / Shift-JIS)
  * so graft never silently corrupts non-UTF-8 bytes into U+FFFD replacement characters.
  */
-export function isBinaryBuffer(buf) {
+export function isBinaryBuffer(buf: Buffer): boolean {
   if (buf.includes(0)) return true;
   try {
     UTF8_DECODER.decode(buf);
@@ -70,7 +71,11 @@ export function isBinaryBuffer(buf) {
  *   triple-slash references (`/// <reference ... />`), `@ts-nocheck`/`@ts-check`,
  *   leading `/* eslint-disable * /`, and leading pragma docblocks (`/** @jest-environment / @jsx... * /`)
  */
-function splitProtectedPrologue(lines, style, relPath) {
+function splitProtectedPrologue(
+  lines: string[],
+  style: CommentStyle,
+  relPath: string,
+): { prologue: string[]; restIndex: number; skipStamp?: boolean } {
   const ext = path.extname(relPath || "").toLowerCase();
   let i = 0;
 
@@ -124,7 +129,7 @@ function splitProtectedPrologue(lines, style, relPath) {
     if (style === "html" && /^<!doctype\b/i.test(trimmed)) {
       let end = i;
       let bracketDepth = 0;
-      let quote = null;
+      let quote: string | null = null;
       let closed = false;
       let closeCol = -1;
       while (end < lines.length && !closed) {
@@ -198,7 +203,7 @@ function splitProtectedPrologue(lines, style, relPath) {
   return { prologue: lines.slice(0, i), restIndex: i };
 }
 
-function isMarkerLine(line, style) {
+function isMarkerLine(line: string, style: CommentStyle): boolean {
   if (style === "line") return line.startsWith(`// ${MARKER_PREFIX}`);
   if (style === "dash") return line.startsWith(`-- ${MARKER_PREFIX}`);
   if (style === "hash") return line.startsWith(`# ${MARKER_PREFIX}`);
@@ -214,7 +219,7 @@ function isMarkerLine(line, style) {
   return false;
 }
 
-function detectEol(text) {
+function detectEol(text: string): "\r\n" | "\n" {
   const crlf = text.indexOf("\r\n");
   if (crlf === -1) return "\n";
   const lf = text.indexOf("\n");
@@ -225,7 +230,7 @@ function detectEol(text) {
  * Strips any leading graft provenance header from a text file so hashes,
  * 3-way merges, and upstream pushes always operate on canonical source text.
  */
-export function stripProvenanceHeader(text, relPath) {
+export function stripProvenanceHeader(text: string, relPath: string): string {
   const style = commentStyleForFile(relPath);
   if (!style || text.length === 0) return text;
 
@@ -252,7 +257,11 @@ export function stripProvenanceHeader(text, relPath) {
  * Prepends a 2-line AI-agent and human readable provenance header after any protected prologue.
  * Never touches empty files, binary/non-UTF-8 files, or JSON files.
  */
-export function stampProvenanceHeader(text, relPath, meta) {
+export function stampProvenanceHeader(
+  text: string,
+  relPath: string,
+  meta: { repo: string; sourceRelPath: string; commit: string },
+): string {
   const style = commentStyleForFile(relPath);
   if (!style || text.length === 0) return text;
 
@@ -281,7 +290,7 @@ export function stampProvenanceHeader(text, relPath, meta) {
     return clean;
   }
 
-  let headerLines;
+  let headerLines: string[];
   if (style === "line") {
     headerLines = [`// ${MARKER_PREFIX}${sourceRef}`, `// ${HINT_PREFIX}`];
   } else if (style === "dash") {
@@ -306,7 +315,11 @@ export function stampProvenanceHeader(text, relPath, meta) {
  * Used by `graft pull` to avoid rewriting headers on untouched files when only unrelated
  * upstream files changed (zero diff noise & clean `git blame`).
  */
-export function hasExpectedProvenanceHeader(text, relPath, { repo, sourceRelPath }) {
+export function hasExpectedProvenanceHeader(
+  text: string,
+  relPath: string,
+  { repo, sourceRelPath }: { repo: string; sourceRelPath: string },
+): boolean {
   const style = commentStyleForFile(relPath);
   if (!style || text.length === 0) return true;
 
@@ -377,7 +390,11 @@ export function hasExpectedProvenanceHeader(text, relPath, { repo, sourceRelPath
  * For valid UTF-8 text files: strips provenance header (unless `stripHeader: false`) AND normalizes CRLF -> LF.
  * For binary or non-UTF-8 files: hashes raw bytes untouched.
  */
-export function hashCanonicalBuffer(buf, relPath, { stripHeader = true } = {}) {
+export function hashCanonicalBuffer(
+  buf: Buffer,
+  relPath: string,
+  { stripHeader = true }: { stripHeader?: boolean } = {},
+): string {
   const hash = createHash("sha256");
   if (isBinaryBuffer(buf)) {
     hash.update(buf);
@@ -397,20 +414,20 @@ export function hashCanonicalBuffer(buf, relPath, { stripHeader = true } = {}) {
  * (`<<<<<<< local:...` / `>>>>>>> upstream@...`) inside code blocks and never letting unclosed
  * or inline backtick spans blind the rest of the document.
  */
-export function hasConflictMarkers(buf, relPath = "") {
+export function hasConflictMarkers(buf: Buffer | null | undefined, relPath = ""): boolean {
   if (!buf || isBinaryBuffer(buf)) return false;
   const text = buf.toString("utf8");
   const ext = relPath ? path.extname(relPath).toLowerCase() : "";
   const isMarkdown = ext === ".md" || ext === ".mdx";
   const lines = text.split(/\r?\n/);
 
-  let fenceChar = null;
+  let fenceChar: string | null = null;
   let fenceLen = 0;
   let fenceStartIdx = -1;
   let stage = 0; // 0 = waiting for <<<<<<<, 1 = waiting for =======, 2 = waiting for >>>>>>>
   let graftFenceStage = 0; // detects real graft-emitted conflict markers even inside closed Markdown fences
 
-  const scanPlain = (startIdx) => {
+  const scanPlain = (startIdx: number): boolean => {
     let s = 0;
     for (let i = startIdx; i < lines.length; i++) {
       const line = lines[i];

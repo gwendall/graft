@@ -14,10 +14,11 @@ import {
   removeEmptyParents,
   walkFilteredFiles,
   writeFileAtomic,
-} from "./files.mjs";
-import { findIgnoredRepoPaths, getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isBareGitRepo, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.mjs";
-import { readManifest, writeManifest } from "./manifest.mjs";
-import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.mjs";
+} from "./files.js";
+import { findIgnoredRepoPaths, getCurrentBranch, getHeadCommit, getRepoDirtyFiles, isBareGitRepo, isGitRepo, resolveRefCommit, resolveSourceRepo, withRepoLock } from "./git.js";
+import { readManifest, writeManifest } from "./manifest.js";
+import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./provenance.js";
+import type { WatchOptions } from "./types.js";
 
 /**
  * Live local file-copy watcher (zero symlinks -> 100% Expo Metro / Vite / Next compatible).
@@ -25,7 +26,7 @@ import { hashCanonicalBuffer, isBinaryBuffer, stampProvenanceHeader } from "./pr
  * in < 50ms while refusing to overwrite locally modified files unless `force` is enabled.
  */
 export function watchMounts(
-  cwd,
+  cwd: string,
   {
     mountName = null,
     force = false,
@@ -33,17 +34,17 @@ export function watchMounts(
     pollIntervalMs = 0,
     localOverride = null,
     onEvent = () => {},
-  } = {},
-) {
+  }: WatchOptions = {},
+): { close(): void } {
   const manifest = readManifest(cwd);
   const names = mountName ? [mountName] : Object.keys(manifest.mounts);
   if (names.length === 0) {
     throw new Error("No mounts found in graft.json. Run `graft add` first.");
   }
 
-  const watchers = [];
-  const intervals = [];
-  const timers = new Map();
+  const watchers: fs.FSWatcher[] = [];
+  const intervals: ReturnType<typeof setInterval>[] = [];
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const closeAll = () => {
     for (const t of timers.values()) clearTimeout(t);
     timers.clear();
@@ -84,20 +85,20 @@ export function watchMounts(
     }
 
     const stripHeader = mount.header !== false;
-    const knownHashes = new Map(Object.entries(mount.files ?? {}));
-    const lastSkippedKey = new Map();
-    const forkedSkippedKey = new Map();
-    const lastErrorKey = new Map();
+    const knownHashes = new Map<string, string>(Object.entries(mount.files ?? {}));
+    const lastSkippedKey = new Map<string, string>();
+    const forkedSkippedKey = new Map<string, string>();
+    const lastErrorKey = new Map<string, string>();
     let warnedDirtyManifest = false;
 
-    const reportErrorOnce = (fileKey, err) => {
+    const reportErrorOnce = (fileKey: string, err: unknown): void => {
       const msg = err instanceof Error ? err.message : String(err);
       if (lastErrorKey.get(fileKey) === msg) return;
       lastErrorKey.set(fileKey, msg);
       onEvent({ type: "error", mount: name, file: fileKey, error: err });
     };
 
-    const walkUpstreamFiles = () => {
+    const walkUpstreamFiles = (): string[] => {
       const all = walkFilteredFiles(srcRoot, mount);
       if (all.length === 0 || !isGitRepo(srcRepoDir)) return all;
       const ignoredSet = new Set(
@@ -109,11 +110,16 @@ export function watchMounts(
       return ignoredSet.size === 0 ? all : all.filter((rel) => !ignoredSet.has(joinSourceRelPath(mount.from, rel)));
     };
 
-    const persistManifestIfRequested = (rel, upHash, commit, { removed = false, renamedFrom = null } = {}) => {
+    const persistManifestIfRequested = (
+      rel: string,
+      upHash: string | null,
+      commit: string | null,
+      { removed = false, renamedFrom = null }: { removed?: boolean; renamedFrom?: string | null } = {},
+    ): void => {
       if (!updateManifest) return;
-      let snapshotFiles = null;
-      const forkedDeferred = new Set();
-      let resolvedCommit = commit;
+      let snapshotFiles: Record<string, string> | null = null;
+      const forkedDeferred = new Set<string>();
+      let resolvedCommit: string | null = commit;
       const upstreamIsGit = isGitRepo(srcRepoDir);
       if (upstreamIsGit) {
         const subPath = mount.from === "." ? undefined : mount.from;
@@ -140,7 +146,7 @@ export function watchMounts(
       if (upstreamIsGit || !rel || warnedDirtyManifest) {
         // Verify full mount snapshot matches upstream before writing graft.json (works for BOTH Git and non-Git upstreams!)
         const upFiles = walkUpstreamFiles();
-        snapshotFiles = Object.create(null);
+        const snap: Record<string, string> = Object.create(null);
         for (const f of upFiles) {
           const dPath = path.join(dstRoot, f);
           if (!exactPathExists(dstRoot, f)) {
@@ -161,11 +167,12 @@ export function watchMounts(
               }
               return;
             }
-            snapshotFiles[f] = uh;
+            snap[f] = uh;
           } catch {
             return;
           }
         }
+        snapshotFiles = snap;
       }
       warnedDirtyManifest = false;
       withRepoLock(cwd, () => {
@@ -173,10 +180,10 @@ export function watchMounts(
         const m = currentManifest.mounts[name];
         if (!m) return;
         const prevCommit = m.commit;
-        const prevFiles = m.files ?? Object.create(null);
-        const prevFileCommits = m.fileCommits ?? Object.create(null);
+        const prevFiles: Record<string, string> = m.files ?? Object.create(null);
+        const prevFileCommits: Record<string, string> = m.fileCommits ?? Object.create(null);
         if (snapshotFiles) {
-          const nextFileCommits = Object.create(null);
+          const nextFileCommits: Record<string, string> = Object.create(null);
           let hasNextFileCommits = false;
           for (const f of forkedDeferred) {
             if (Object.hasOwn(prevFiles, f)) {
@@ -240,7 +247,7 @@ export function watchMounts(
               m.commit = resolvedCommit;
               changed = true;
             }
-            if (m.files[rel] !== upHash) {
+            if (upHash !== null && m.files[rel] !== upHash) {
               m.files[rel] = upHash;
               changed = true;
             }
@@ -251,7 +258,7 @@ export function watchMounts(
       });
     };
 
-    const performCaseRename = (oldRel, newRel) => {
+    const performCaseRename = (oldRel: string, newRel: string): boolean => {
       // Never rename an untracked consumer-only file unless --force is enabled!
       if (!force && !knownHashes.has(oldRel)) {
         const skipKey = `untracked-case-collision:${oldRel}->${newRel}`;
@@ -305,7 +312,7 @@ export function watchMounts(
         return false;
       }
       if (knownHashes.has(oldRel)) {
-        const h = knownHashes.get(oldRel);
+        const h = knownHashes.get(oldRel)!;
         knownHashes.delete(oldRel);
         knownHashes.set(newRel, h);
       }
@@ -319,7 +326,7 @@ export function watchMounts(
       return true;
     };
 
-    const syncOne = (relRaw) => {
+    const syncOne = (relRaw: string): void => {
       const rel = relRaw.replace(/\\/g, "/");
       if (!matchesPatterns(rel, mount.include, mount.exclude)) return;
 
@@ -332,7 +339,7 @@ export function watchMounts(
         // Check if `rel` was case-only renamed upstream to another regular file (e.g. `Foo.ts` -> `foo.ts`)
         const newCaseRel = findCaseInsensitiveMatch(srcRoot, rel);
         if (newCaseRel && matchesPatterns(newCaseRel, mount.include, mount.exclude)) {
-          let newCaseStat = null;
+          let newCaseStat: fs.Stats | null = null;
           try {
             newCaseStat = fs.lstatSync(assertSafeSubpath(srcRoot, newCaseRel, "source file"));
           } catch {}
@@ -345,7 +352,7 @@ export function watchMounts(
         }
 
         if (exactPathExists(dstRoot, rel)) {
-          let dstStat;
+          let dstStat: fs.Stats;
           try {
             dstStat = fs.lstatSync(dstPath);
           } catch {
@@ -395,7 +402,7 @@ export function watchMounts(
       if (!exactPathExists(dstRoot, rel)) {
         const oldCaseRel = findCaseInsensitiveMatch(dstRoot, rel);
         if (oldCaseRel && !exactPathExists(srcRoot, oldCaseRel)) {
-          let oldCaseStat = null;
+          let oldCaseStat: fs.Stats | null = null;
           try {
             oldCaseStat = fs.lstatSync(assertSafeSubpath(dstRoot, oldCaseRel, "destination file"));
           } catch {}
@@ -406,7 +413,7 @@ export function watchMounts(
         }
       }
 
-      let stat;
+      let stat: fs.Stats;
       try {
         stat = fs.lstatSync(srcPath);
       } catch {
@@ -414,7 +421,7 @@ export function watchMounts(
       }
       if (stat.isSymbolicLink() || !stat.isFile()) return;
 
-      let upBuf;
+      let upBuf: Buffer;
       try {
         upBuf = fs.readFileSync(srcPath);
       } catch {
@@ -453,7 +460,7 @@ export function watchMounts(
         }
       }
 
-      let actualDstRel = null;
+      let actualDstRel: string | null = null;
       if (exactPathExists(dstRoot, rel)) {
         actualDstRel = rel;
       } else {
@@ -465,7 +472,7 @@ export function watchMounts(
       }
       const actualDstPath = actualDstRel ? assertSafeSubpath(dstRoot, actualDstRel, "destination file") : dstPath;
       if (actualDstRel) {
-        let dstStat;
+        let dstStat: fs.Stats | null;
         try {
           dstStat = fs.lstatSync(actualDstPath);
         } catch {
@@ -490,7 +497,7 @@ export function watchMounts(
           if (!canReplaceDir && insideFiles.length > 0) {
             let allCleanTracked = true;
             // Also verify no untracked hidden/excluded files exist inside actualDstPath
-            const allEntriesCount = (function countAllFiles(d) {
+            const allEntriesCount = (function countAllFiles(d: string): number {
               let n = 0;
               for (const e of fs.readdirSync(d, { withFileTypes: true })) {
                 if (e.isSymbolicLink()) return -1;
@@ -622,11 +629,11 @@ export function watchMounts(
       onEvent({ type: "synced", mount: name, file: rel });
     };
 
-    let mode = pollIntervalMs > 0 ? "poll" : "fs";
-    let lastSeenFiles = new Set(walkUpstreamFiles());
+    let mode: "fs" | "poll" = pollIntervalMs > 0 ? "poll" : "fs";
+    let lastSeenFiles = new Set<string>(walkUpstreamFiles());
     let sourceMissing = false;
 
-    const runSyncPass = () => {
+    const runSyncPass = (): void => {
       try {
         if (!fs.existsSync(srcRoot)) {
           if (!sourceMissing) {
@@ -641,7 +648,7 @@ export function watchMounts(
         }
         const currentFiles = walkUpstreamFiles();
         const currentSet = new Set(currentFiles);
-        const currentLowerMap = new Map();
+        const currentLowerMap = new Map<string, string>();
         for (const rel of currentFiles) {
           const lower = rel.toLowerCase();
           if (!currentLowerMap.has(lower)) currentLowerMap.set(lower, rel);
@@ -670,11 +677,11 @@ export function watchMounts(
         // so multi-file directory case renames (`Components/*` -> `components/*`) work even if renamed before watch started!
         const dstExistingFiles = fs.existsSync(dstRoot) ? walkFilteredFiles(dstRoot, mount) : [];
         const candidateOldFiles = new Set([...lastSeenFiles, ...dstExistingFiles, ...knownHashes.keys()]);
-        const batchCaseOldSet = new Set();
-        const blockedCaseNewSet = new Set();
+        const batchCaseOldSet = new Set<string>();
+        const blockedCaseNewSet = new Set<string>();
 
         // Pre-compute every file that will vacate old-cased dirs (case renames + clean upstream deletions)
-        const preCandidates = [];
+        const preCandidates: Array<{ oldRel: string; newRel: string; oldDst: string; newDst: string }> = [];
         for (const oldRel of candidateOldFiles) {
           if (currentSet.has(oldRel)) continue;
           const newRel = currentLowerMap.get(oldRel.toLowerCase());
@@ -686,7 +693,7 @@ export function watchMounts(
           assertNoSymlinkSegments(cwd, oldDst, "destination file");
           assertNoSymlinkSegments(cwd, newDst, "destination file");
           if (!exactPathExists(dstRoot, oldRel)) continue;
-          let oldStat = null;
+          let oldStat: fs.Stats | null = null;
           try {
             oldStat = fs.lstatSync(oldDst);
           } catch {}
@@ -712,7 +719,7 @@ export function watchMounts(
           } catch {}
         }
 
-        const readyRenames = [];
+        const readyRenames: Array<{ oldRel: string; newRel: string; oldDst: string; newDst: string }> = [];
         for (const item of preCandidates) {
           const blocker = findDirCaseBlocker(dstRoot, item.oldRel, item.newRel, vacatingSet);
           if (blocker) {
@@ -732,7 +739,14 @@ export function watchMounts(
           readyRenames.push(item);
         }
 
-        const stagedBatchRenames = [];
+        const stagedBatchRenames: Array<{
+          oldRel: string;
+          newRel: string;
+          oldDst: string;
+          newDst: string;
+          tmpDst: string;
+          restored: boolean;
+        }> = [];
         try {
           for (const item of readyRenames) {
             const tmpDst = path.join(
@@ -741,7 +755,7 @@ export function watchMounts(
             );
             fs.renameSync(item.oldDst, tmpDst);
             batchCaseOldSet.add(item.oldRel);
-            stagedBatchRenames.push({ ...item, tmpDst });
+            stagedBatchRenames.push({ ...item, tmpDst, restored: false });
           }
 
           // Process remaining true deletions (including previously-skipped dirty deletions now reverted to clean!)
@@ -775,7 +789,7 @@ export function watchMounts(
                 continue;
               }
               if (knownHashes.has(item.oldRel)) {
-                const h = knownHashes.get(item.oldRel);
+                const h = knownHashes.get(item.oldRel)!;
                 knownHashes.delete(item.oldRel);
                 knownHashes.set(item.newRel, h);
               }
@@ -821,7 +835,7 @@ export function watchMounts(
       const iv = setInterval(runSyncPass, pollIntervalMs);
       intervals.push(iv);
     } else {
-      const pendingDirtyPaths = new Set();
+      const pendingDirtyPaths = new Set<string>();
       let needsFullPass = false;
       const startPollingFallback = () => {
         mode = "poll";
@@ -902,7 +916,7 @@ export function watchMounts(
           intervals.push(deferredIv);
         }
       } catch (err) {
-        if (err?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") {
+        if ((err as NodeJS.ErrnoException)?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") {
           startPollingFallback();
         } else {
           throw err;
