@@ -148,7 +148,7 @@ export function MultiForgePlayground() {
         <div
           role="tablist"
           aria-label="Git forge"
-          className="flex items-center gap-1 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4"
+          className="no-scrollbar flex items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-[var(--hairline)] bg-[var(--surface-elevated)] px-4"
         >
           {FORGE_PRESETS.map((preset, idx) => {
             const active = preset.id === forge.id;
@@ -163,7 +163,7 @@ export function MultiForgePlayground() {
                 onKeyDown={(e) =>
                   handleTablistKeyDown(e, idx, FORGE_PRESETS.length, (next) => setForgeId(FORGE_PRESETS[next].id))
                 }
-                className={`-mb-px cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
+                className={`cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                   active
                     ? "border-[var(--accent)] text-[var(--ink)]"
                     : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]"
@@ -232,7 +232,7 @@ export function MultiForgePlayground() {
                 </div>
                 <CopyTextButton text={addCmd} tone="dark" />
               </div>
-              <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#e6edf3]">
+              <pre className="dark-surface m-0 overflow-x-auto overflow-y-hidden font-mono text-sm leading-relaxed text-[#e6edf3]">
                 <code>
                   <HighlightedTokens tokens={addCmdTokens} />
                 </code>
@@ -247,7 +247,7 @@ export function MultiForgePlayground() {
                 </div>
                 <CopyTextButton text={linkCmd} tone="dark" />
               </div>
-              <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#e6edf3]">
+              <pre className="dark-surface m-0 overflow-x-auto overflow-y-hidden font-mono text-sm leading-relaxed text-[#e6edf3]">
                 <code>
                   <HighlightedTokens tokens={linkCmdTokens} />
                 </code>
@@ -272,7 +272,7 @@ export function MultiForgePlayground() {
               </div>
               <CopyTextButton text={manifestJson} tone="dark" />
             </div>
-            <pre className="dark-surface m-0 overflow-x-auto font-mono text-sm leading-relaxed text-[#e6edf3]">
+            <pre className="dark-surface m-0 overflow-x-auto overflow-y-hidden font-mono text-sm leading-relaxed text-[#e6edf3]">
               <code>
                 <HighlightedTokens tokens={manifestJsonTokens} />
               </code>

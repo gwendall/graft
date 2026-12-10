@@ -24,8 +24,10 @@
   --inline-code-bg: #efefec;
   --inline-code-border: #e2e2de;
   --inline-code-ink: #111110;
-  --scrollbar-thumb: rgba(17, 17, 16, 0.22);
-  --scrollbar-thumb-hover: rgba(17, 17, 16, 0.38);
+  --scrollbar-thumb: rgba(17, 17, 16, 0.18);
+  --scrollbar-thumb-hover: rgba(17, 17, 16, 0.34);
+  --scrollbar-dark-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-dark-thumb-hover: rgba(255, 255, 255, 0.34);
 }
 
 html.dark {
@@ -52,45 +54,87 @@ html.dark {
   --inline-code-bg: rgba(255, 255, 255, 0.07);
   --inline-code-border: rgba(255, 255, 255, 0.11);
   --inline-code-ink: #e7e7e4;
-  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
+  --scrollbar-dark-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-dark-thumb-hover: rgba(255, 255, 255, 0.34);
 }
 
 * {
   box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
+/* Custom sleek scrollbars for Chromium (Chrome/Edge/Arc) & WebKit (Safari).
+   IMPORTANT: Do NOT apply standard `scrollbar-width` / `scrollbar-color` here,
+   because Chrome 121+ disables `::-webkit-scrollbar` whenever standard properties are set! */
 *::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 *::-webkit-scrollbar-track {
   background: transparent;
 }
 
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 *::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
+  background-color: var(--scrollbar-thumb);
   border-radius: 9999px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--scrollbar-thumb-hover);
+  background-color: var(--scrollbar-thumb-hover);
 }
 
-/* Always keep scrollbars dark inside dark code & terminal surfaces (even in light mode) */
-.dark-surface {
-  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+/* Always keep scrollbars dark-tinted inside dark code & terminal surfaces (even in light mode) */
+.dark-surface::-webkit-scrollbar-thumb,
+.dark-surface *::-webkit-scrollbar-thumb,
+.doc-code-frame::-webkit-scrollbar-thumb,
+.doc-code-frame *::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-dark-thumb);
 }
 
-.dark-surface::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
+.dark-surface::-webkit-scrollbar-thumb:hover,
+.dark-surface *::-webkit-scrollbar-thumb:hover,
+.doc-code-frame::-webkit-scrollbar-thumb:hover,
+.doc-code-frame *::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-dark-thumb-hover);
 }
 
-.dark-surface::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.36);
+/* Firefox fallback (which does not support ::-webkit-scrollbar) */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  .dark-surface,
+  .dark-surface *,
+  .doc-code-frame,
+  .doc-code-frame * {
+    scrollbar-color: var(--scrollbar-dark-thumb) transparent;
+  }
+}
+
+/* Hide scrollbars cleanly on horizontal tab strips & inline command headers */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 html {
@@ -231,6 +275,7 @@ kbd,
   margin: 0;
   padding: 1.15rem 1.35rem;
   overflow-x: auto;
+  overflow-y: hidden;
   background: transparent;
   border: none;
   line-height: 1.68;
@@ -255,10 +300,6 @@ kbd,
   background: var(--code-bg);
   border: 1px solid var(--code-border);
   color: #e6edf3;
-}
-
-.doc-code-frame pre {
-  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
 }
 
 .doc-code-header {
@@ -346,6 +387,7 @@ kbd,
   width: 100%;
   max-width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   margin: 1.5rem 0;
   border: 1px solid var(--hairline);

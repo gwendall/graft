@@ -22,7 +22,7 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
     <div className="dark-surface overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
       {/* Real integrated underline tab bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[var(--code-header)] px-4">
-        <div role="tablist" aria-label="Workflow examples" className="flex items-center gap-1 overflow-x-auto">
+        <div role="tablist" aria-label="Workflow examples" className="no-scrollbar flex items-center gap-1 overflow-x-auto overflow-y-hidden">
           {tabs.map((tab, idx) => {
             const isActive = tab.id === active.id;
             return (
@@ -36,7 +36,7 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
                 onKeyDown={(e) =>
                   handleTablistKeyDown(e, idx, tabs.length, (next) => setActiveId(tabs[next].id))
                 }
-                className={`-mb-px cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
+                className={`cursor-pointer border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                   isActive
                     ? "border-emerald-400 text-white"
                     : "border-transparent text-[#9ca3af] hover:text-white"
@@ -63,7 +63,7 @@ export function WorkflowTabs({ tabs }: { tabs: HighlightedWorkflowTab[] }) {
       </div>
 
       <div
-        className="code-surface dark-surface overflow-x-auto p-5"
+        className="code-surface dark-surface overflow-x-auto overflow-y-hidden p-5"
         dangerouslySetInnerHTML={{ __html: active.highlightedHtml }}
       />
     </div>

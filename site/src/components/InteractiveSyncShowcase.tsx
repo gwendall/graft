@@ -65,10 +65,10 @@ export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
 
       {/* Crisp dark command bar */}
       <div className="dark-surface flex items-center justify-between gap-3 rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] px-4 py-3 text-left text-[#e6edf3]">
-        <div className="flex min-w-0 items-center gap-2.5 overflow-x-auto">
+        <div className="no-scrollbar flex min-w-0 items-center gap-2.5 overflow-x-auto overflow-y-hidden">
           <span className="select-none font-mono text-sm text-emerald-400">$</span>
           <div
-            className="install-code-surface min-w-0 overflow-x-auto whitespace-nowrap"
+            className="install-code-surface min-w-0 whitespace-nowrap"
             dangerouslySetInnerHTML={{ __html: active.highlightedHtml }}
           />
         </div>
@@ -148,7 +148,7 @@ export function SyncSurfaceShowcase({
         <div className="panel-enter dark-surface overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
           {/* Stepper Underline Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[var(--code-header)] px-4">
-            <div role="tablist" aria-label="Workflow steps" className="flex flex-wrap items-center gap-1 overflow-x-auto">
+            <div role="tablist" aria-label="Workflow steps" className="no-scrollbar flex items-center gap-1 overflow-x-auto overflow-y-hidden">
               {steps.map((s, idx) => {
                 const active = idx === stepIdx;
                 return (
@@ -160,7 +160,7 @@ export function SyncSurfaceShowcase({
                     tabIndex={active ? 0 : -1}
                     onClick={() => setStepIdx(idx)}
                     onKeyDown={(e) => handleTablistKeyDown(e, idx, steps.length, setStepIdx)}
-                    className={`-mb-px flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
+                    className={`flex cursor-pointer items-center gap-1.5 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors ${
                       active
                         ? "border-emerald-400 text-white"
                         : "border-transparent text-[#9ca3af] hover:text-white"
@@ -208,7 +208,7 @@ export function SyncSurfaceShowcase({
                 <span className="text-[#9ca3af]">{step.upstreamMeta}</span>
               </div>
               <div
-                className="code-surface dark-surface overflow-x-auto"
+                className="code-surface dark-surface overflow-x-auto overflow-y-hidden"
                 dangerouslySetInnerHTML={{ __html: step.upstreamHtml }}
               />
             </div>
@@ -219,7 +219,7 @@ export function SyncSurfaceShowcase({
                 <span className="text-emerald-400">{step.consumerMeta}</span>
               </div>
               <div
-                className="code-surface dark-surface overflow-x-auto"
+                className="code-surface dark-surface overflow-x-auto overflow-y-hidden"
                 dangerouslySetInnerHTML={{ __html: step.consumerHtml }}
               />
             </div>
@@ -234,7 +234,7 @@ export function SyncSurfaceShowcase({
               </div>
               <CopyTextButton text={step.command} label="Copy command" tone="dark" />
             </div>
-            <div className="dark-surface space-y-1.5 overflow-x-auto font-mono text-sm leading-relaxed">
+            <div className="dark-surface space-y-1.5 overflow-x-auto overflow-y-hidden font-mono text-sm leading-relaxed">
               <div className="flex items-start gap-2 whitespace-pre">
                 <span className="select-none text-emerald-400">$</span>
                 <div
@@ -325,7 +325,7 @@ export function SyncSurfaceShowcase({
         <div className="panel-enter grid gap-6 md:grid-cols-2">
           <div className="dark-surface min-w-0 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
             <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[var(--code-header)] px-4 py-3">
-              <div className="flex min-w-0 items-center gap-2 overflow-x-auto font-mono text-sm">
+              <div className="no-scrollbar flex min-w-0 items-center gap-2 overflow-x-auto overflow-y-hidden font-mono text-sm">
                 <span className="select-none text-emerald-400">$</span>
                 <div
                   className="install-code-surface min-w-0 whitespace-nowrap"
@@ -335,14 +335,14 @@ export function SyncSurfaceShowcase({
               <CopyTextButton text={jsonStatusRaw} tone="dark" className="shrink-0" />
             </div>
             <div
-              className="code-surface dark-surface overflow-x-auto p-5"
+              className="code-surface dark-surface overflow-x-auto overflow-y-hidden p-5"
               dangerouslySetInnerHTML={{ __html: jsonStatusHtml }}
             />
           </div>
 
           <div className="dark-surface min-w-0 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
             <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[var(--code-header)] px-4 py-3">
-              <div className="flex min-w-0 items-center gap-2 overflow-x-auto font-mono text-sm">
+              <div className="no-scrollbar flex min-w-0 items-center gap-2 overflow-x-auto overflow-y-hidden font-mono text-sm">
                 <span className="select-none text-emerald-400">$</span>
                 <div
                   className="install-code-surface min-w-0 whitespace-nowrap"
@@ -352,7 +352,7 @@ export function SyncSurfaceShowcase({
               <CopyTextButton text={jsonReconcileRaw} tone="dark" className="shrink-0" />
             </div>
             <div
-              className="code-surface dark-surface overflow-x-auto p-5"
+              className="code-surface dark-surface overflow-x-auto overflow-y-hidden p-5"
               dangerouslySetInnerHTML={{ __html: jsonReconcileHtml }}
             />
           </div>

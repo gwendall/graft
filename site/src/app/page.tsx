@@ -561,7 +561,7 @@ export default async function HomePage() {
           </div>
 
           <div className="surface-panel overflow-hidden rounded-xl">
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overflow-y-hidden">
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-sm text-[var(--ink-muted)]">
