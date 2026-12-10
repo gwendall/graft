@@ -700,7 +700,40 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
         );
       }
 
-      // 6. P2-1: CLI rejects extra args on `graft cache info` and `graft cache clean`
+      // 6. P0 dogfooding: `.gitignore`'d build artifacts inside linked local upstream (Swift `.build/`, Rust `target/`, etc.)
+      // must NEVER appear in `checkMounts` or be copied by `pullMount` (both default AND `--from-local`!).
+      {
+        const swiftUp = path.join(root, "swift-up");
+        const swiftCons = path.join(root, "swift-cons");
+        initGitRepo(swiftUp);
+        initGitRepo(swiftCons);
+        writeFile(path.join(swiftUp, ".gitignore"), ".build/\ntarget/\n*.local.secret\n");
+        writeFile(path.join(swiftUp, "swift/SDK/SDK.swift"), "public let v = 1\n");
+        git(["add", "."], swiftUp);
+        git(["commit", "-m", "init swift sdk"], swiftUp);
+        // Create ignored build artifacts inside mount.from on disk (upstream stays clean on `main`!)
+        writeFile(path.join(swiftUp, "swift/SDK/.build/debug/cache.db"), "huge-cache\n");
+        writeFile(path.join(swiftUp, "swift/SDK/target/release/bin"), "binary-artifact\n");
+        writeFile(path.join(swiftUp, "swift/SDK/dev.local.secret"), "SECRET=123\n");
+
+        addMount(swiftCons, {
+          name: "sdk",
+          repo: "acme/swift-sdk",
+          local: swiftUp,
+          from: "swift/SDK",
+          to: "Sources/SDK",
+        });
+        assert.equal(fs.existsSync(path.join(swiftCons, "Sources/SDK/.build/debug/cache.db")), false);
+        assert.equal(fs.existsSync(path.join(swiftCons, "Sources/SDK/target/release/bin")), false);
+        assert.equal(fs.existsSync(path.join(swiftCons, "Sources/SDK/dev.local.secret")), false);
+        assert.equal(checkMounts(swiftCons)[0].state, "in-sync");
+        // Even with `--from-local`, ignored artifacts must stay excluded!
+        assert.equal(checkMounts(swiftCons, { fromLocal: true })[0].state, "in-sync");
+        pullMount(swiftCons, "sdk", { fromLocal: true });
+        assert.equal(fs.existsSync(path.join(swiftCons, "Sources/SDK/.build/debug/cache.db")), false);
+      }
+
+      // 7. P2-1: CLI rejects extra args on `graft cache info` and `graft cache clean`
       const badInfo = spawnSync(process.execPath, [BIN, "cache", "info", "extra"], {
         cwd: consumer,
         encoding: "utf8",

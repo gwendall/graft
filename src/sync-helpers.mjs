@@ -11,6 +11,7 @@ import {
   walkFilteredFiles,
 } from "./files.mjs";
 import {
+  findIgnoredRepoPaths,
   getCurrentBranch,
   getHeadCommit,
   getRepoDirtyFiles,
@@ -146,8 +147,17 @@ function createFsSource(repoDir, mount) {
   const srcRoot = assertSafeSubpath(repoDir, mount.from, "mount.from", { allowRoot: true });
   assertNoSymlinkSegments(repoDir, srcRoot, "mount.from");
   const exists = fs.existsSync(srcRoot) && fs.lstatSync(srcRoot).isDirectory();
-  const commit = (isGitRepo(repoDir) ? getHeadCommit(repoDir) : null) || "local";
-  const files = exists ? walkFilteredFiles(srcRoot, mount) : [];
+  const repoIsGit = isGitRepo(repoDir);
+  const commit = (repoIsGit ? getHeadCommit(repoDir) : null) || "local";
+  let files = exists ? walkFilteredFiles(srcRoot, mount) : [];
+  // Even on `--from-local`, never copy `.gitignore`'d build artifacts (Swift `.build/`, Rust `target/`, `__pycache__/`, etc.)!
+  if (repoIsGit && files.length > 0) {
+    const repoPaths = files.map((rel) => joinSourceRelPath(mount.from, rel));
+    const ignoredSet = new Set(findIgnoredRepoPaths(repoDir, repoPaths));
+    if (ignoredSet.size > 0) {
+      files = files.filter((rel) => !ignoredSet.has(joinSourceRelPath(mount.from, rel)));
+    }
+  }
   const isSafeRegularFile = (fp) => {
     try {
       assertNoSymlinkSegments(repoDir, fp, "source file");
@@ -226,8 +236,18 @@ export function withReadableSource(
     }
     return fn(createFsSource(srcRepoDir, mount), null);
   }
-  if (!state.isBare && state.onExpectedRef && state.dirtyInFrom.length === 0) {
-    return fn(createFsSource(srcRepoDir, mount), null);
+  if (!state.isBare && state.onExpectedRef && state.headCommit && state.dirtyInFrom.length === 0) {
+    // Validate on-disk mount.from symlinks first, then read from Git `HEAD` tree rather than walking disk
+    // so `.gitignore`'d build artifacts inside `mount.from` (Swift `.build/`, Rust `target/`, `.venv/`, etc.)
+    // are NEVER leaked into consumer repos!
+    const srcRoot = assertSafeSubpath(srcRepoDir, mount.from, "mount.from", { allowRoot: true });
+    assertNoSymlinkSegments(srcRepoDir, srcRoot, "mount.from");
+    const snap = readGitTreeSnapshot(srcRepoDir, "HEAD", mount.from, {
+      include: mount.include,
+      exclude: mount.exclude,
+      preload,
+    });
+    return fn({ ...snap, srcLabel: `${srcRepoDir}:${mount.from}` }, null);
   }
 
   if (state.cleanRef) {
