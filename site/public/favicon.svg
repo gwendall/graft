@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="graftBg" x1="8" y1="6" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f1f1a" />
+      <stop offset="100%" stop-color="#070c0a" />
+    </linearGradient>
+    <linearGradient id="graftAccent" x1="16" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7" />
+      <stop offset="55%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#2dd4bf" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#graftBg)" stroke="rgba(110,231,183,0.28)" stroke-width="2" />
+  <path d="M22 48V18" stroke="url(#graftAccent)" stroke-width="4.5" stroke-linecap="round" />
+  <path d="M22 40C22 29 42 32 42 20" stroke="url(#graftAccent)" stroke-width="4.5" stroke-linecap="round" />
+  <circle cx="22" cy="18" r="5" fill="#6ee7b7" />
+  <circle cx="42" cy="18" r="5" fill="#2dd4bf" />
+  <circle cx="22" cy="46" r="5" fill="#34d399" />
+</svg>
