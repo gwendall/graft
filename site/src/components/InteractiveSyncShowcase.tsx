@@ -17,6 +17,7 @@ export interface HighlightedSimStep {
   stepNum: string;
   label: string;
   command: string;
+  commandHtml: string;
   statusTag: string;
   statusTone: "emerald" | "amber" | "teal";
   summary: string;
@@ -79,12 +80,20 @@ export function InstallSwitcher({ tabs }: { tabs: HighlightedInstallTab[] }) {
 
 export function SyncSurfaceShowcase({
   steps,
+  jsonStatusRaw,
   jsonStatusHtml,
+  jsonStatusCmdHtml,
+  jsonReconcileRaw,
   jsonReconcileHtml,
+  jsonReconcileCmdHtml,
 }: {
   steps: HighlightedSimStep[];
+  jsonStatusRaw: string;
   jsonStatusHtml: string;
+  jsonStatusCmdHtml: string;
+  jsonReconcileRaw: string;
   jsonReconcileHtml: string;
+  jsonReconcileCmdHtml: string;
 }) {
   const [surface, setSurface] = useState<"simulator" | "gif" | "json">("simulator");
   const [stepIdx, setStepIdx] = useState(0);
@@ -226,7 +235,14 @@ export function SyncSurfaceShowcase({
               <CopyTextButton text={step.command} label="Copy command" tone="dark" />
             </div>
             <div className="dark-surface space-y-1.5 overflow-x-auto font-mono text-sm leading-relaxed">
-              {step.terminalLines.map((line, i) => {
+              <div className="flex items-start gap-2 whitespace-pre">
+                <span className="select-none text-emerald-400">$</span>
+                <div
+                  className="install-code-surface min-w-0"
+                  dangerouslySetInnerHTML={{ __html: step.commandHtml }}
+                />
+              </div>
+              {step.terminalLines.slice(1).map((line, i) => {
                 const toneClass =
                   line.tone === "emerald"
                     ? "text-emerald-400"
@@ -309,8 +325,14 @@ export function SyncSurfaceShowcase({
         <div className="panel-enter grid gap-6 md:grid-cols-2">
           <div className="dark-surface min-w-0 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
             <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[var(--code-header)] px-4 py-3">
-              <span className="min-w-0 truncate font-mono text-sm text-white">$ graft status --json</span>
-              <span className="shrink-0 whitespace-nowrap font-mono text-sm text-[#9ca3af]">exit 0 / 1</span>
+              <div className="flex min-w-0 items-center gap-2 overflow-x-auto font-mono text-sm">
+                <span className="select-none text-emerald-400">$</span>
+                <div
+                  className="install-code-surface min-w-0 whitespace-nowrap"
+                  dangerouslySetInnerHTML={{ __html: jsonStatusCmdHtml }}
+                />
+              </div>
+              <CopyTextButton text={jsonStatusRaw} tone="dark" className="shrink-0" />
             </div>
             <div
               className="code-surface dark-surface overflow-x-auto p-5"
@@ -320,8 +342,14 @@ export function SyncSurfaceShowcase({
 
           <div className="dark-surface min-w-0 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] text-[#e6edf3]">
             <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[var(--code-header)] px-4 py-3">
-              <span className="min-w-0 truncate font-mono text-sm text-white">$ graft reconcile --remote --verify &quot;pnpm test&quot; --json</span>
-              <span className="shrink-0 whitespace-nowrap font-mono text-sm text-[#9ca3af]">exit 0–3</span>
+              <div className="flex min-w-0 items-center gap-2 overflow-x-auto font-mono text-sm">
+                <span className="select-none text-emerald-400">$</span>
+                <div
+                  className="install-code-surface min-w-0 whitespace-nowrap"
+                  dangerouslySetInnerHTML={{ __html: jsonReconcileCmdHtml }}
+                />
+              </div>
+              <CopyTextButton text={jsonReconcileRaw} tone="dark" className="shrink-0" />
             </div>
             <div
               className="code-surface dark-surface overflow-x-auto p-5"

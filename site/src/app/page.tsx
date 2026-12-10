@@ -370,6 +370,7 @@ export default async function HomePage() {
       stepNum: s.stepNum,
       label: s.label,
       command: s.command,
+      commandHtml: await highlightCode(s.command, "bash"),
       statusTag: s.statusTag,
       statusTone: s.statusTone,
       summary: s.summary,
@@ -393,7 +394,9 @@ export default async function HomePage() {
   );
 
   const jsonStatusHtml = await highlightCode(HERO_STATUS_JSON, "json");
+  const jsonStatusCmdHtml = await highlightCode("graft status --json", "bash");
   const jsonReconcileHtml = await highlightCode(HERO_RECONCILE_JSON, "json");
+  const jsonReconcileCmdHtml = await highlightCode('graft reconcile --remote --verify "pnpm test" --json', "bash");
 
   return (
     <div className="min-h-screen overflow-x-clip bg-[var(--bg)] text-[var(--ink)]">
@@ -442,8 +445,12 @@ export default async function HomePage() {
           <div className="mt-16">
             <SyncSurfaceShowcase
               steps={simSteps}
+              jsonStatusRaw={HERO_STATUS_JSON}
               jsonStatusHtml={jsonStatusHtml}
+              jsonStatusCmdHtml={jsonStatusCmdHtml}
+              jsonReconcileRaw={HERO_RECONCILE_JSON}
               jsonReconcileHtml={jsonReconcileHtml}
+              jsonReconcileCmdHtml={jsonReconcileCmdHtml}
             />
           </div>
         </div>
