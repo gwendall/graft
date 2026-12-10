@@ -1259,7 +1259,7 @@ export function resolveSourceRepo(
     if (!present) {
       if (!allowClone) {
         throw new Error(
-          `Upstream "${repoSpec}" at ref "${ref}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to fetch it, or link a local checkout with \`graft link ${mountName || repoSpec} <path>\`.`,
+          `Upstream "${repoSpec}" at ref "${ref}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to fetch it, or link a local checkout with \`graft link ${repoSpec || mountName} <path>\`.`,
         );
       }
       cloneRefIntoCache(candidates, ref, cacheDir);

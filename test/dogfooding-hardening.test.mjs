@@ -511,6 +511,16 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       assert.equal(fullClean.removedRepos.length, 1);
       assert.ok(fullClean.freedBytes > 0);
       assert.equal(inspectCache().repos.length, 0);
+
+      // Uncached offline `graft status` displays `local-clean` (never contradictory `in-sync` + error `x`)
+      // and suggests `graft link <repoSpec> <path>` while JSON keeps `state: "in-sync"` for CI!
+      const offlineText = runCli(["status"], consumer, { GRAFT_CACHE_DIR: cacheDir, NO_COLOR: "1" });
+      assert.match(offlineText, /local-clean/);
+      assert.doesNotMatch(offlineText, /\bin-sync\b/);
+      assert.ok(offlineText.includes(`graft link ${pathToFileURL(bareA).href} <path>`));
+      const offlineJson = JSON.parse(runCli(["status", "--json"], consumer, { GRAFT_CACHE_DIR: cacheDir }));
+      assert.equal(offlineJson[0].state, "in-sync");
+      assert.equal(offlineJson[0].sourceAvailable, false);
     } finally {
       if (prevCache === undefined) delete process.env.GRAFT_CACHE_DIR;
       else process.env.GRAFT_CACHE_DIR = prevCache;

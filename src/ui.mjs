@@ -121,6 +121,8 @@ export function createStyler(stream = process.stdout) {
     switch (state) {
       case "in-sync":
         return { icon: c.green(g.ok), text: c.green("in-sync") };
+      case "local-clean":
+        return { icon: c.dim(g.ok), text: c.dim("local-clean") };
       case "behind":
         return { icon: c.cyan(g.down), text: c.cyan("behind") };
       case "local-edits":
