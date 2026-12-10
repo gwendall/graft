@@ -461,10 +461,10 @@ describe("dogfooding hardening: zero header churn, zero-worktree Git reads, spar
       addMount(consumer, { name: "a", repo: pathToFileURL(bareA).href, from: "src", to: "vendor/a" });
       addMount(consumer, { name: "b", repo: pathToFileURL(bareB).href, from: "src", to: "vendor/b" });
 
-      // Obtain a guaranteed-dead PID by spawning and awaiting a trivial child process
-      const deadChild = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
-      const deadPid = deadChild.pid;
-      assert.ok(Number.isInteger(deadPid) && deadPid > 0);
+      // Use an unassignable high odd PID (> Linux PID_MAX_LIMIT 4,194,304, > macOS PID_MAX 99,999,
+      // and non-multiple-of-4 on Windows) so OS PID reuse cannot flake between subprocess spawns.
+      const deadPid = 2_147_483_647;
+      assert.throws(() => process.kill(deadPid, 0));
 
       // Inject 1 dead-PID stale lock + 1 live-PID active lock (backdated >120s to prove live PIDs are NEVER evicted!)
       const locksDir = path.join(cacheDir, "locks");
