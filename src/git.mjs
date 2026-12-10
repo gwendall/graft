@@ -1206,6 +1206,48 @@ function isCacheRepoPresent(cacheDir) {
 }
 
 /**
+ * Non-destructively fetches `ref` from `origin` inside a linked local Git checkout (updating
+ * `refs/remotes/origin/<branch>` under a per-repo lock without ever touching HEAD, local branches,
+ * or uncommitted WIP). Gracefully returns false when offline or when no `origin` remote exists.
+ */
+export function fetchLinkedCheckoutRef(repoDir, ref) {
+  if (!repoDir || !ref || !isGitRepo(repoDir) || !hasRemote(repoDir, "origin")) return false;
+  assertSafeGitRef(ref);
+  // Immutable 40-char SHAs already present locally need zero network traffic
+  if (isCommitSha(ref) && resolveRefCommit(repoDir, ref)) return true;
+
+  let realDir = path.resolve(repoDir);
+  try {
+    realDir = fs.realpathSync(realDir);
+  } catch {
+    // ignore realpath failures
+  }
+  const lockKey = `local-${createHash("sha1").update(realDir).digest("hex").slice(0, 12)}`;
+  return withCacheLock(lockKey, () => {
+    const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
+    if (isCommitSha(ref)) {
+      return runGit(["fetch", "--depth", "1", "origin", "--", ref], repoDir, { allowFailure: true, env: gitEnv }) !== null;
+    }
+    if (ref.startsWith("refs/heads/")) {
+      return Boolean(fetchRemoteBranchIfExists(repoDir, ref.slice("refs/heads/".length)));
+    }
+    if (ref.startsWith("refs/")) {
+      return runGit(["fetch", "origin", "--", ref], repoDir, { allowFailure: true, env: gitEnv }) !== null;
+    }
+    if (fetchRemoteBranchIfExists(repoDir, ref)) return true;
+    if (!resolveRefCommit(repoDir, `refs/tags/${ref}`)) {
+      return (
+        runGit(["fetch", "origin", "--", `+refs/tags/${ref}:refs/tags/${ref}`], repoDir, {
+          allowFailure: true,
+          env: gitEnv,
+        }) !== null
+      );
+    }
+    return false;
+  });
+}
+
+/**
  * Resolves a mount's source repository directory:
  * 1. Layered local links (`--local`, `GRAFT_LOCAL_<NAME>`, `.graft.local.json`, `~/.config/graft/links.json`, or `mount.local`)
  * 2. Direct local path in `mount.repo`
@@ -1214,10 +1256,13 @@ function isCacheRepoPresent(cacheDir) {
 export function resolveSourceRepo(
   cwd,
   mount,
-  { mountName = "", fetchRemote = false, allowClone = fetchRemote, localOverride = null } = {},
+  { mountName = "", fetchRemote = false, allowClone = fetchRemote, fromLocal = false, localOverride = null } = {},
 ) {
   const localHit = resolveLocalLink(cwd, mountName, mount, { localOverride });
   if (localHit) {
+    if (fetchRemote && !fromLocal) {
+      fetchLinkedCheckoutRef(localHit.dir, mount.ref || "main");
+    }
     return { dir: localHit.dir, isLocalCheckout: true, resolvedVia: localHit.via };
   }
 
