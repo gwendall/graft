@@ -60,6 +60,15 @@ jobs:
           npm run typecheck
           npm run build
           npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext dist/src/index.d.ts
+      - name: Verify npx git-install smoke test (fresh clone without dist/)
+        run: |
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          git clone --quiet --no-local "$PWD" "$TMP/repo"
+          test ! -d "$TMP/repo/dist"
+          OUT="$(NPM_CONFIG_CACHE="$TMP/npm-cache" npx --yes "git+file://$TMP/repo" --version)"
+          echo "npx git-install version: $OUT"
+          test -n "$OUT"
 
   site-build:
     name: Docs & Webapp static build

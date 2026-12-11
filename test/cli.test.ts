@@ -104,4 +104,16 @@ describe("graft CLI binary contract & exit codes", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("package.json builds dist/ via prepare so npx github:gwendall/graft always resolves bin", () => {
+    const repoRoot = path.resolve(path.dirname(BIN), "..", "..");
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as {
+      bin?: Record<string, string>;
+      scripts?: Record<string, string>;
+    };
+    assert.ok(pkg.scripts?.prepare?.includes("build"), "package.json must run build in prepare for git/npx installs");
+    assert.ok(pkg.bin?.graft, "package.json must declare bin.graft");
+    const binPath = path.resolve(repoRoot, pkg.bin!.graft!);
+    assert.ok(fs.existsSync(binPath), `Built bin must exist at ${binPath}`);
+  });
 });

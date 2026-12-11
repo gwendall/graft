@@ -35,6 +35,7 @@
     "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/bin/graft.js', 0o755))\"",
     "build:test": "tsc -p tsconfig.test.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "prepare": "npm run build",
     "prepack": "npm run build",
     "test": "npm run build && npm run build:test && node --test dist-test/test/*.test.js",
     "test:fast": "npm run build && npm run build:test && node --test dist-test/test/graft.test.js dist-test/test/cli.test.js dist-test/test/chaos.test.js dist-test/test/reconcile.test.js dist-test/test/scenarios.test.js dist-test/test/audit-v041.test.js dist-test/test/dogfooding-hardening.test.js dist-test/test/forges-simulation.test.js",

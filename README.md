@@ -262,11 +262,24 @@ jobs:
           git config --global user.name "graft-bot[bot]"
           git config --global user.email "graft-bot[bot]@users.noreply.github.com"
           git config --global url."https://x-access-token:${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
-      - run: npx --yes graft-sync@0.4.0 reconcile --remote --verify "pnpm test" --json > reconcile.json
-        # Or directly from GitHub: npx --yes github:gwendall/graft reconcile --remote --verify "pnpm test" --json > reconcile.json
+      - name: Run graft reconcile (fail-closed)
+        run: |
+          set +e
+          npx --yes github:gwendall/graft reconcile --remote --verify "pnpm test" --json > reconcile.json
+          EXIT_CODE=$?
+          set -e
+          # Fail closed on unexpected exit codes (e.g. 127 binary missing, 1 runtime error) or invalid JSON
+          node -e '
+            const fs = require("node:fs");
+            const code = Number(process.argv[1]);
+            const raw = fs.readFileSync("reconcile.json", "utf8").trim();
+            const report = JSON.parse(raw);
+            if (!Array.isArray(report.mounts)) throw new Error("Missing mounts array in reconcile.json");
+            if (![0, 2, 3].includes(code)) throw new Error(`Unexpected graft exit code: ${code}`);
+          ' "$EXIT_CODE"
 ```
 
-> **CI tip:** when surfacing `--verify` failures in a draft PR comment, slice the **tail** of `verification.output` (where the test failure summary lives), and fail the job if `exitCode === 3 && !changedLocal` (meaning `--verify` aborted an upstream push with no local PR changes to open).
+> **CI tip:** Always keep your reconcile workflow **fail-closed**: fail the job on any unexpected exit code (anything outside `0, 2, 3`, such as `127` if the binary is missing) or empty/invalid `reconcile.json`. When surfacing `--verify` failures in a draft PR comment, slice the **tail** of `verification.output` (where the test failure summary lives), and fail the job if `exitCode === 3 && !changedLocal` (meaning `--verify` aborted an upstream push with no local PR changes to open).
 
 ---
 
