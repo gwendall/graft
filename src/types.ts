@@ -44,9 +44,41 @@ export interface PullMountOptions {
   localOverride?: string | null;
 }
 
+export interface GraftSourceManifest {
+  version: number;
+  peerDependencies?: Record<string, string>;
+  defaultExclude?: string[];
+  nativeRebuild?: boolean;
+  notes?: string;
+}
+
+export type PeerDependencyStatus = "ok" | "missing" | "incompatible";
+
+export interface PeerDependencyCheckResult {
+  name: string;
+  required: string;
+  installed: string | null;
+  status: PeerDependencyStatus;
+  packageJson: string | null;
+}
+
+export interface UpstreamCommitSummary {
+  sha: string;
+  shortSha: string;
+  date: string;
+  author: string;
+  subject: string;
+}
+
+export interface ExportDiffSummary {
+  added: string[];
+  removed: string[];
+}
+
 export interface PullMountResult {
   name: string;
   commit: string;
+  previousCommit?: string | null;
   resolvedVia: string;
   sourceNote: string | null;
   updated: string[];
@@ -54,6 +86,10 @@ export interface PullMountResult {
   conflicts: string[];
   keptLocal: string[];
   removed: string[];
+  sourceManifest?: GraftSourceManifest | null;
+  peerDependencies?: PeerDependencyCheckResult[];
+  changelog?: UpstreamCommitSummary[];
+  exportDiff?: ExportDiffSummary;
 }
 
 export interface PushMountOptions {
@@ -125,6 +161,11 @@ export interface ReconcileMountResult {
   push: PushMountResult | null;
   conflicts: string[];
   error: string | null;
+  changelog?: UpstreamCommitSummary[];
+  exportDiff?: ExportDiffSummary;
+  peerDependencies?: PeerDependencyCheckResult[];
+  nativeRebuild?: boolean;
+  sourceNotes?: string | null;
 }
 
 export interface ReconcileVerificationResult {
@@ -144,6 +185,11 @@ export interface ReconcileReport {
   pushedUpstream: boolean;
   hasConflicts: boolean;
   hasErrors: boolean;
+  hasPeerDependencyIssues?: boolean;
+  requiresNativeRebuild?: boolean;
+  stagedPaths?: string[];
+  prTitle?: string;
+  prBody?: string;
   mounts: ReconcileMountResult[];
   verification: ReconcileVerificationResult | null;
 }
@@ -178,6 +224,8 @@ export interface CheckMountReport {
   upstreamChanged: string[];
   upstreamAdded: string[];
   upstreamDeleted: string[];
+  sourceManifest?: GraftSourceManifest | null;
+  peerDependencies?: PeerDependencyCheckResult[];
 }
 
 export interface CacheRepoInfo {

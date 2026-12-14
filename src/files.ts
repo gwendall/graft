@@ -19,6 +19,7 @@ const DEFAULT_EXCLUDES = [
   ".turbo/**",
   ".next/**",
   "**/.DS_Store",
+  "graft.source.json",
 ];
 
 export function hasGitPathSegment(p: string): boolean {

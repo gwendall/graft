@@ -2,6 +2,19 @@ export { addMount, removeMount, pullMount, pushMount, checkMounts, doctorMounts 
 export { reconcileMounts } from "./reconcile.js";
 export { watchMounts } from "./watch.js";
 export {
+  SOURCE_MANIFEST_FILENAME,
+  parseSourceManifest,
+  readSourceManifestFromSource,
+  checkPeerDependencies,
+  satisfiesVersionRange,
+} from "./source-manifest.js";
+export {
+  getUpstreamChangelog,
+  extractExportedSymbols,
+  diffExportedSymbols,
+  formatReconcilePrMarkdown,
+} from "./changelog.js";
+export {
   linkRepo,
   unlinkRepo,
   listLinks,
@@ -34,6 +47,11 @@ export {
 export type {
   GraftMountConfig,
   GraftManifest,
+  GraftSourceManifest,
+  PeerDependencyStatus,
+  PeerDependencyCheckResult,
+  UpstreamCommitSummary,
+  ExportDiffSummary,
   AddMountOptions,
   PullMountOptions,
   PullMountResult,

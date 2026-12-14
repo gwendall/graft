@@ -68,17 +68,20 @@ How `graft reconcile` handles each state:
 | `local-edits` | Runs `--verify` first, then pushes to `graft/reconcile/<mount>` via isolated worktree (idempotent: skips redundant force-push when remote tree matches) |
 | `diverged` | Runs real Git 3-way merge pull first; if clean and net local edits remain, verifies and pushes upstream. On conflict, stops immediately without pushing (`exit 2`) |
 
-### Ready-to-Use GitHub Action
+### Ready-to-Use Reusable GitHub Action (`gwendall/graft`)
+
+Drop this 15-line workflow into any consumer repository. It runs a **fast drift pre-check** first (skipping `install-command` and `--verify` in under 5 seconds when all mounts are `in-sync`), stages **strictly `graft.json` and changed mount paths** (never leaking build artifacts like `tsconfig.tsbuildinfo`), and generates rich PR descriptions with **upstream changelogs, public export diffs, and `peerDependencies` / `nativeRebuild` alerts**:
 
 ```yaml
 name: Graft Reconcile
 on:
-  schedule:
-    - cron: "*/30 * * * *"
   repository_dispatch:
     types: [graft-upstream-updated]
   push:
     branches: [main]
+    paths: ["graft.json", "src/vendor/**"]
+  schedule:
+    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 jobs:
@@ -90,19 +93,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           token: ${{ secrets.GRAFT_SYNC_TOKEN }}
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Configure Git identity & upstream credentials
-        env:
-          GRAFT_SYNC_TOKEN: ${{ secrets.GRAFT_SYNC_TOKEN }}
-        run: |
-          git config --global user.name "graft-bot[bot]"
-          git config --global user.email "graft-bot[bot]@users.noreply.github.com"
-          git config --global url."https://x-access-token:${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
-      - run: npx --yes graft-sync@0.4.0 reconcile --remote --verify "pnpm test" --json > reconcile.json
+          cache: pnpm
+      - uses: gwendall/graft@v0.5.0
+        with:
+          token: ${{ secrets.GRAFT_SYNC_TOKEN }}
+          install-command: pnpm install --frozen-lockfile
+          verify: pnpm typecheck && pnpm test
+          branch-prefix: graft/reconcile/my-app
+          auto-merge: true
 ```
+
+> Clean consumer sync PRs only auto-merge when `verify` passes, there are zero conflicts, zero missing `peerDependencies`, and `nativeRebuild` is not set in `graft.source.json`.
 
 ## Working with AI Coding Agents
 

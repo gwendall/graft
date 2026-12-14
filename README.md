@@ -231,15 +231,18 @@ Deterministic exit codes for CI and AI agents:
 - `2`: merge conflict markers present (human or AI conflict resolver needed)
 - `3`: `--verify` command failed after pull/merge
 
+Use the built-in reusable GitHub Action (`action.yml`) in any consumer repository - it runs a fast zero-install drift pre-check (<5s when `in-sync`), stages strictly `graft.json` + changed mounts (never leaking build artifacts like `tsconfig.tsbuildinfo`), generates PR descriptions with upstream changelogs, public export diffs, and `peerDependencies` / `nativeRebuild` alerts, and fails closed on errors:
+
 ```yaml
 name: Graft Reconcile
 on:
-  schedule:
-    - cron: "*/30 * * * *"
   repository_dispatch:
     types: [graft-upstream-updated]
   push:
     branches: [main]
+    paths: ["graft.json", "src/vendor/**"]
+  schedule:
+    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 jobs:
@@ -251,35 +254,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           token: ${{ secrets.GRAFT_SYNC_TOKEN }}
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Configure Git identity & upstream credentials
-        env:
-          GRAFT_SYNC_TOKEN: ${{ secrets.GRAFT_SYNC_TOKEN }}
-        run: |
-          git config --global user.name "graft-bot[bot]"
-          git config --global user.email "graft-bot[bot]@users.noreply.github.com"
-          git config --global url."https://x-access-token:${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
-      - name: Run graft reconcile (fail-closed)
-        run: |
-          set +e
-          npx --yes github:gwendall/graft reconcile --remote --verify "pnpm test" --json > reconcile.json
-          EXIT_CODE=$?
-          set -e
-          # Fail closed on unexpected exit codes (e.g. 127 binary missing, 1 runtime error) or invalid JSON
-          node -e '
-            const fs = require("node:fs");
-            const code = Number(process.argv[1]);
-            const raw = fs.readFileSync("reconcile.json", "utf8").trim();
-            const report = JSON.parse(raw);
-            if (!Array.isArray(report.mounts)) throw new Error("Missing mounts array in reconcile.json");
-            if (![0, 2, 3].includes(code)) throw new Error(`Unexpected graft exit code: ${code}`);
-          ' "$EXIT_CODE"
+          cache: pnpm
+      - uses: gwendall/graft@v0.5.0
+        with:
+          token: ${{ secrets.GRAFT_SYNC_TOKEN }}
+          install-command: pnpm install --frozen-lockfile
+          verify: pnpm typecheck && pnpm test
+          branch-prefix: graft/reconcile/my-app
+          auto-merge: true
 ```
 
-> **CI tip:** Always keep your reconcile workflow **fail-closed**: fail the job on any unexpected exit code (anything outside `0, 2, 3`, such as `127` if the binary is missing) or empty/invalid `reconcile.json`. When surfacing `--verify` failures in a draft PR comment, slice the **tail** of `verification.output` (where the test failure summary lives), and fail the job if `exitCode === 3 && !changedLocal` (meaning `--verify` aborted an upstream push with no local PR changes to open).
+### Upstream Source Manifest (`graft.source.json`)
+
+Optionally drop a `graft.source.json` inside any shared upstream folder (`mount.from`) to declare required `peerDependencies`, `nativeRebuild: true`, `defaultExclude` globs, and migration `notes`. Graft automatically audits them against each consumer's nearest `package.json`, never copies `graft.source.json` into consumer folders, and never deletes it on `graft push`.
 
 ---
 

@@ -39,7 +39,7 @@ ${c.bold("Usage")}
 ${cmd("add", "<name> --repo <owner/repo> --from <path> --to <path> [--ref <ref>] [--fork <glob>] [--exclude <glob>] [--mode <both|pull>] [--local <dir>]")}
 ${cmd("pull", "[name] [--force] [--no-fetch] [--from-local] [--json] [--local <dir>]")}
 ${cmd("push", "[name] [--branch <name>] [--commit <msg>] [--remote] [--force-push] [--dry-run] [--force] [--json]")}
-${cmd("reconcile", "[name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--remote] [--verify <cmd>] [--allow-deletes] [--dry-run] [--json]")}
+${cmd("reconcile", "[name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--remote] [--verify <cmd>] [--pr-body <file>] [--allow-deletes] [--dry-run] [--json]")}
 ${cmd("status", "[name] [--json] [--fetch] [--from-local] [--local <dir>]")}
 ${cmd("check", "[name] [--json] [--fetch] [--from-local] [--local <dir>]")}
 ${cmd("watch", "[name] [--poll [ms]] [--update-manifest] [--force] [--local <dir>]")}
@@ -99,6 +99,7 @@ const VALUE_FLAGS = new Set([
   "commit",
   "mode",
   "verify",
+  "pr-body",
 ]);
 
 const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
@@ -108,7 +109,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
   pull: new Set(["cwd", "force", "no-fetch", "from-local", "json", "local", "help"]),
   push: new Set(["cwd", "branch", "commit", "remote", "force-push", "dry-run", "force", "json", "local", "help"]),
   upstream: new Set(["cwd", "branch", "commit", "remote", "force-push", "dry-run", "force", "json", "local", "help"]),
-  reconcile: new Set(["cwd", "mode", "branch-prefix", "commit", "remote", "force-push", "allow-deletes", "dry-run", "no-fetch", "force", "verify", "json", "local", "help"]),
+  reconcile: new Set(["cwd", "mode", "branch-prefix", "commit", "remote", "force-push", "allow-deletes", "dry-run", "no-fetch", "force", "verify", "pr-body", "json", "local", "help"]),
   watch: new Set(["cwd", "force", "poll", "update-manifest", "local", "help"]),
   check: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
   status: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
@@ -453,6 +454,30 @@ function main() {
         for (const f of r.merged) rows.push({ icon: c.green(g.merge), label: f, detail: "3-way merged" });
         for (const f of r.removed) rows.push({ icon: c.red(g.del), label: f, detail: "removed" });
         for (const f of r.keptLocal) rows.push({ icon: c.magenta(g.fork), label: f, detail: "kept local" });
+        if (r.exportDiff && (r.exportDiff.added.length > 0 || r.exportDiff.removed.length > 0)) {
+          const parts: string[] = [];
+          if (r.exportDiff.added.length > 0) parts.push(`+${r.exportDiff.added.slice(0, 6).join(", ")}${r.exportDiff.added.length > 6 ? " ..." : ""}`);
+          if (r.exportDiff.removed.length > 0) parts.push(`-${r.exportDiff.removed.slice(0, 6).join(", ")}${r.exportDiff.removed.length > 6 ? " ..." : ""}`);
+          rows.push({ icon: c.cyan(g.info), label: `exports: ${parts.join(" | ")}` });
+        }
+        for (const dep of r.peerDependencies ?? []) {
+          if (dep.status === "missing") {
+            rows.push({
+              icon: c.yellow(g.warn),
+              label: c.yellow(`missing peerDependency: ${dep.name}@${dep.required}`),
+              detail: dep.packageJson ?? undefined,
+            });
+          } else if (dep.status === "incompatible") {
+            rows.push({
+              icon: c.yellow(g.warn),
+              label: c.yellow(`incompatible peerDependency: ${dep.name} (${dep.installed} != ${dep.required})`),
+              detail: dep.packageJson ?? undefined,
+            });
+          }
+        }
+        if (r.sourceManifest?.nativeRebuild) {
+          rows.push({ icon: c.yellow(g.warn), label: c.yellow("nativeRebuild: true (new native binary / EAS build may be required)") });
+        }
         if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
         for (const line of formatTree(rows)) console.log(line);
         for (const cf of r.conflicts) {
@@ -556,6 +581,11 @@ function main() {
       verify: typeof flags.verify === "string" ? flags.verify : null,
       localOverride,
     });
+    if (typeof flags["pr-body"] === "string" && report.prBody) {
+      const outPath = path.resolve(invokeCwd, flags["pr-body"]);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, report.prBody, "utf8");
+    }
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
@@ -580,6 +610,22 @@ function main() {
           for (const f of m.pull.removed) rows.push({ icon: c.red(g.del), label: f, detail: "removed" });
         }
         if (m.push?.prUrl) rows.push({ icon: c.cyan(g.link), label: c.cyan(m.push.prUrl) });
+        for (const dep of m.peerDependencies ?? []) {
+          if (dep.status !== "ok") {
+            rows.push({
+              icon: c.yellow(g.warn),
+              label: c.yellow(
+                dep.status === "missing"
+                  ? `missing peerDependency: ${dep.name}@${dep.required}`
+                  : `incompatible peerDependency: ${dep.name} (${dep.installed} != ${dep.required})`,
+              ),
+              detail: dep.packageJson ?? undefined,
+            });
+          }
+        }
+        if (m.nativeRebuild && (m.action === "pulled" || m.action === "merged-and-pushed")) {
+          rows.push({ icon: c.yellow(g.warn), label: c.yellow("nativeRebuild: true (new native binary may be required)") });
+        }
         if (m.reason) rows.push({ icon: isWarn ? c.yellow(g.warn) : c.dim(g.info), label: isWarn ? c.yellow(m.reason) : c.dim(m.reason) });
         for (const line of formatTree(rows)) console.log(line);
         for (const cf of m.conflicts) console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`CONFLICT: ${cf}`)}`);
@@ -631,6 +677,19 @@ function main() {
         for (const f of r.upstreamChanged) rows.push({ icon: c.cyan(g.down), label: f, detail: "changed upstream" });
         for (const f of r.upstreamAdded) rows.push({ icon: c.cyan(g.add), label: f, detail: "added upstream" });
         for (const f of r.upstreamDeleted) rows.push({ icon: c.red(g.del), label: f, detail: "deleted upstream" });
+        for (const dep of r.peerDependencies ?? []) {
+          if (dep.status !== "ok") {
+            rows.push({
+              icon: c.yellow(g.warn),
+              label: c.yellow(
+                dep.status === "missing"
+                  ? `missing peerDependency: ${dep.name}@${dep.required}`
+                  : `incompatible peerDependency: ${dep.name} (${dep.installed} != ${dep.required})`,
+              ),
+              detail: dep.packageJson ?? undefined,
+            });
+          }
+        }
         if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
         if (r.sourceError) {
           const isHardError = r.state === "source-error" || r.state === "broken";

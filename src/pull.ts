@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { diffExportedSymbols, getUpstreamChangelog } from "./changelog.js";
 import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
@@ -44,6 +45,7 @@ import {
   hashCanonicalBuffer,
   isBinaryBuffer,
 } from "./provenance.js";
+import { checkPeerDependencies, readSourceManifestFromSource } from "./source-manifest.js";
 import {
   assertNoManifestOverlaps,
   assertNoMountOverlap,
@@ -306,8 +308,21 @@ function pullMountInternal(
           const prevCommit = mount.commit ?? null;
           const prevFiles: Record<string, string> = mount.files ?? {};
           const prevFileCommits: Record<string, string> = mount.fileCommits ?? Object.create(null);
-          const upstreamRelFiles = source.files;
+          const sourceManifest = readSourceManifestFromSource(source);
+          if (
+            initialAdd &&
+            sourceManifest?.defaultExclude &&
+            sourceManifest.defaultExclude.length > 0 &&
+            (!mount.exclude || mount.exclude.length === 0)
+          ) {
+            mount.exclude = [...sourceManifest.defaultExclude];
+          }
+          const upstreamRelFiles =
+            initialAdd && sourceManifest?.defaultExclude?.length
+              ? source.files.filter((rel) => matchesPatterns(rel, mount.include, mount.exclude))
+              : source.files;
           const upstreamSet = new Set(upstreamRelFiles);
+          const exportDiffInputs: Array<{ rel: string; beforeText: string | null; afterText: string | null }> = [];
 
           const stripHeader = mount.header !== false;
           // Check if an ancestor strictly above `dstRoot` is a regular file (cannot be fixed with --force)
@@ -533,6 +548,13 @@ function pullMountInternal(
               }
               const localHash = hashCanonicalBuffer(localBuf, rel, { stripHeader });
               if (localHash === prevFiles[rel] || force) {
+                if (!isBinaryBuffer(localBuf)) {
+                  exportDiffInputs.push({
+                    rel,
+                    beforeText: readCanonicalText(localBuf, rel, { stripHeader }),
+                    afterText: null,
+                  });
+                }
                 fs.unlinkSync(dstPath);
                 removeEmptyParents(path.dirname(dstPath), dstRoot);
                 removed.push(rel);
@@ -663,6 +685,13 @@ function pullMountInternal(
                 continue;
               }
               writeFileAtomic(dstPath, formatForDest(upBuf, rel, mount, upstreamCommit), { mode: srcMode });
+              if (!isBinaryBuffer(upBuf)) {
+                exportDiffInputs.push({
+                  rel,
+                  beforeText: null,
+                  afterText: readCanonicalText(upBuf, rel, { stripHeader }),
+                });
+              }
               nextFiles[rel] = upHash;
               nextFileCommits[rel] = upstreamCommit;
               if (!updated.includes(rel)) updated.push(rel);
@@ -773,6 +802,13 @@ function pullMountInternal(
                 continue;
               }
               writeFileAtomic(dstPath, formatForDest(upBuf, rel, mount, upstreamCommit), { mode: srcMode });
+              if (!isBinaryBuffer(upBuf) && !isBinaryBuffer(localBuf)) {
+                exportDiffInputs.push({
+                  rel,
+                  beforeText: readCanonicalText(localBuf, rel, { stripHeader }),
+                  afterText: readCanonicalText(upBuf, rel, { stripHeader }),
+                });
+              }
               nextFiles[rel] = upHash;
               nextFileCommits[rel] = upstreamCommit;
               if (!updated.includes(rel)) updated.push(rel);
@@ -841,6 +877,7 @@ function pullMountInternal(
             if (m.conflict) {
               conflicts.push(rel);
             } else {
+              exportDiffInputs.push({ rel, beforeText: oursText, afterText: m.content });
               merged.push(rel);
             }
           }
@@ -866,9 +903,16 @@ function pullMountInternal(
             delete mount.fileCommits;
           }
           mount.files = nextFiles;
+          const peerDependencies = checkPeerDependencies(cwd, mount.to, sourceManifest?.peerDependencies);
+          const changelog =
+            prevCommit && prevCommit !== upstreamCommit
+              ? getUpstreamChangelog(srcRepoDir, prevCommit, upstreamCommit, mount.from)
+              : [];
+          const exportDiff = diffExportedSymbols(exportDiffInputs);
           return {
             name,
             commit: upstreamCommit,
+            ...(prevCommit ? { previousCommit: prevCommit } : {}),
             resolvedVia,
             sourceNote,
             updated,
@@ -876,6 +920,10 @@ function pullMountInternal(
             conflicts,
             keptLocal,
             removed,
+            ...(sourceManifest ? { sourceManifest } : {}),
+            ...(peerDependencies.length > 0 ? { peerDependencies } : {}),
+            ...(changelog.length > 0 ? { changelog } : {}),
+            ...(exportDiff.added.length > 0 || exportDiff.removed.length > 0 ? { exportDiff } : {}),
           };
         },
       );

@@ -22,13 +22,20 @@ import {
 import { listLinks } from "./links.js";
 import { readManifest } from "./manifest.js";
 import { hasConflictMarkers, hashCanonicalBuffer } from "./provenance.js";
+import { checkPeerDependencies, readSourceManifestFromSource } from "./source-manifest.js";
 import {
   assertNoManifestOverlaps,
   inspectLocalCheckoutState,
   resolveMountNames,
   withReadableSource,
 } from "./sync-helpers.js";
-import type { CheckMountReport, CheckMountState, DoctorReport } from "./types.js";
+import type {
+  CheckMountReport,
+  CheckMountState,
+  DoctorReport,
+  GraftSourceManifest,
+  PeerDependencyCheckResult,
+} from "./types.js";
 
 /**
  * Read-only audit of all mounts. Returns structured drift status for CI and AI agents.
@@ -109,6 +116,8 @@ export function checkMounts(
     let resolvedVia: string | null = null;
     let sourceNote: string | null = null;
     let sourceError: string | null = null;
+    let sourceManifest: GraftSourceManifest | null = null;
+    let peerDependencies: PeerDependencyCheckResult[] = [];
 
     try {
       const cacheLockKey = getSourceCacheLockKey(cwd, mount, { mountName: name, localOverride });
@@ -129,6 +138,10 @@ export function checkMounts(
             if (source.exists) {
               sourceAvailable = true;
               upstreamCommit = source.commit;
+              sourceManifest = readSourceManifestFromSource(source);
+              if (sourceManifest?.peerDependencies) {
+                peerDependencies = checkPeerDependencies(cwd, mount.to, sourceManifest.peerDependencies);
+              }
               const upFiles = source.files;
               const upSet = new Set(upFiles);
               for (const rel of upFiles) {
@@ -197,6 +210,8 @@ export function checkMounts(
       upstreamChanged,
       upstreamAdded,
       upstreamDeleted,
+      ...(sourceManifest ? { sourceManifest } : {}),
+      ...(peerDependencies.length > 0 ? { peerDependencies } : {}),
     });
   }
 
@@ -295,6 +310,22 @@ export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote
       );
     } else if (check.state === "source-error") {
       errors.push(`Mount "${name}" failed to fetch upstream source: ${check.sourceError}`);
+    }
+    for (const dep of check.peerDependencies ?? []) {
+      if (dep.status === "missing") {
+        warnings.push(
+          `Mount "${name}": missing peerDependency "${dep.name}" (${dep.required})${dep.packageJson ? ` in ${dep.packageJson}` : ""}.`,
+        );
+      } else if (dep.status === "incompatible") {
+        warnings.push(
+          `Mount "${name}": peerDependency "${dep.name}" is ${dep.installed}, but upstream requires ${dep.required}${dep.packageJson ? ` in ${dep.packageJson}` : ""}.`,
+        );
+      }
+    }
+    if (check.sourceManifest?.nativeRebuild) {
+      warnings.push(
+        `Mount "${name}": upstream declares nativeRebuild=true (native rebuild required when native modules change).`,
+      );
     }
 
     let localCheckoutWarning: string | null = null;

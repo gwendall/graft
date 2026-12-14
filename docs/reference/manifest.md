@@ -47,7 +47,32 @@
 | `fileCommits` | `Record<string, string>` | Optional per-file base commit SHAs preserved during deferred/partial merges. |
 | `files` | `Record<string, string>` | Map of relative paths to canonical `sha256:...` hashes (header stripped, LF normalized). |
 
-## 2. `~/.config/graft/links.json` (Machine-Global, Private)
+## 2. `graft.source.json` (Optional, Committed in Upstream Source Folder)
+
+Place an optional `graft.source.json` at the root of any shared upstream folder (`mount.from`) to declare pure metadata for every consumer repository. Graft reads it automatically on `add`, `pull`, `check`, `status`, `doctor`, and `reconcile`, never copies it into consumer mount directories, and never deletes it on `graft push`.
+
+```json
+{
+  "version": 1,
+  "peerDependencies": {
+    "react-native-keyboard-controller": "^1.25.0",
+    "react-native-reanimated": "^4.0.0"
+  },
+  "nativeRebuild": true,
+  "defaultExclude": ["**/*.test.*", "**/*.stories.*"],
+  "notes": "Requires a new native EAS build when react-native-keyboard-controller is added or bumped."
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `version` | `1` | Schema version (must be `1`). |
+| `peerDependencies` | `Record<string, string>` | Required npm packages and semver ranges audited against the consumer's nearest `package.json` (walking up to repo root). |
+| `nativeRebuild` | `boolean` | Flags whether updates to this mount may require a native binary rebuild (e.g. Expo/EAS build rather than JS-only OTA). |
+| `defaultExclude` | `string[]` | Default exclude globs automatically inherited when consumers run `graft add` without custom `--exclude` flags. |
+| `notes` | `string` | Short migration or operational note surfaced in `graft reconcile` PR descriptions. |
+
+## 3. `~/.config/graft/links.json` (Machine-Global, Private)
 
 Managed by `graft link <owner/repo> <local-path>`. Respects `$XDG_CONFIG_HOME` and `$GRAFT_CONFIG_DIR`.
 
@@ -61,7 +86,7 @@ Managed by `graft link <owner/repo> <local-path>`. Respects `$XDG_CONFIG_HOME` a
 }
 ```
 
-## 3. `.graft.local.json` (Project-Local, Auto-Excluded)
+## 4. `.graft.local.json` (Project-Local, Auto-Excluded)
 
 Created when you run `graft add --local <dir>` or `graft link <mount> <dir> --project`. Automatically added to `.git/info/exclude` so it never pollutes `git status` or tracked `.gitignore`.
 
@@ -74,7 +99,7 @@ Created when you run `graft add --local <dir>` or `graft link <mount> <dir> --pr
 }
 ```
 
-## 4. Environment Variables
+## 5. Environment Variables
 
 | Variable | Purpose |
 |---|---|

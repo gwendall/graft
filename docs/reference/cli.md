@@ -10,7 +10,7 @@ All commands accept `--cwd <dir>` (default: auto-discovers the nearest `graft.js
 graft add <name> --repo <spec> --from <src> --to <dst> [options]
 graft pull [name] [--no-fetch] [--from-local] [--force] [--json]
 graft push [name] [--branch <name>] [--commit <msg>] [--remote] [--force-push] [--dry-run] [--force] [--json]
-graft reconcile [name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--commit <msg>] [--remote] [--allow-deletes] [--verify <cmd>] [--dry-run] [--no-fetch] [--json]
+graft reconcile [name] [--mode <both|pull|push>] [--branch-prefix <prefix>] [--commit <msg>] [--remote] [--allow-deletes] [--verify <cmd>] [--pr-body <file>] [--dry-run] [--no-fetch] [--json]
 graft status [name] [--fetch] [--from-local] [--json]
 graft check [name] [--fetch] [--from-local] [--json]
 graft doctor [--fetch] [--json]
@@ -72,8 +72,9 @@ Autonomous bidirectional sync designed for CI schedules and AI agents: inspects 
 - `--branch-prefix <prefix>`: custom prefix for upstream PR branches (default: `graft/reconcile`).
 - `--remote`: push PR branches to `origin`.
 - `--verify <cmd>`: shell verification gate run **before** any remote push (e.g. `"pnpm test"`). Exits `3` if verification fails, pushing zero commits upstream.
+- `--pr-body <file>`: write the generated GitHub Flavored Markdown PR body (upstream changelog, public export diff, `peerDependencies` & `nativeRebuild` notices, conflicts, verification output) directly to `<file>`.
 - `--allow-deletes`: allow pushing file deletions upstream (blocked by default during autonomous reconcile for safety).
-- `--dry-run`, `--no-fetch`, `--json`.
+- `--dry-run`, `--no-fetch`, `--json` (JSON output includes `stagedPaths`, `prTitle`, `prBody`, `hasPeerDependencyIssues`, `requiresNativeRebuild`, and per-mount `changelog` / `exportDiff` / `peerDependencies`).
 
 ### `graft status` / `graft check` / `graft doctor`
 

@@ -315,15 +315,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           token: \${{ secrets.GRAFT_SYNC_TOKEN }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: |
-          git config --global url."https://x-access-token:\${GRAFT_SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
-          npx --yes graft-sync@0.4.0 reconcile --remote --verify "pnpm test" --json > reconcile.json
-        env:
-          GRAFT_SYNC_TOKEN: \${{ secrets.GRAFT_SYNC_TOKEN }}`,
+      - uses: gwendall/graft@v0.5.0
+        with:
+          token: \${{ secrets.GRAFT_SYNC_TOKEN }}
+          install-command: pnpm install --frozen-lockfile
+          verify: pnpm test
+          auto-merge: true`,
   },
   {
     id: "agent",

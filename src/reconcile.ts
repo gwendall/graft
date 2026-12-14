@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { formatReconcilePrMarkdown } from "./changelog.js";
 import { checkMounts, pullMount, pushMount } from "./engine.js";
 import { PROTECTED_BRANCH_NAMES } from "./files.js";
 import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo } from "./git.js";
@@ -163,10 +164,30 @@ export function reconcileMounts(
     pullRes: PullMountResult | null;
     postState: CheckMountState;
   }> = [];
+  const changedMountPaths = new Set<string>();
   let changedLocal = false;
   let pushedUpstream = false;
   let hasConflicts = false;
   let hasErrors = false;
+
+  const enrichWithPullMeta = (
+    item: ReconcileMountResult,
+    pullRes: PullMountResult | null,
+    initial: CheckMountReport,
+  ): ReconcileMountResult => {
+    const sm = pullRes?.sourceManifest ?? initial.sourceManifest ?? null;
+    const peerDeps = pullRes?.peerDependencies ?? initial.peerDependencies;
+    const changelog = pullRes?.changelog;
+    const exportDiff = pullRes?.exportDiff;
+    return {
+      ...item,
+      ...(changelog && changelog.length > 0 ? { changelog } : {}),
+      ...(exportDiff && (exportDiff.added.length > 0 || exportDiff.removed.length > 0) ? { exportDiff } : {}),
+      ...(peerDeps && peerDeps.length > 0 ? { peerDependencies: peerDeps } : {}),
+      ...(sm?.nativeRebuild ? { nativeRebuild: true } : {}),
+      ...(sm?.notes ? { sourceNotes: sm.notes } : {}),
+    };
+  };
 
   // Phase 1: Pull / 3-way merge locally & plan upstream pushes
   for (const r of initialReports) {
@@ -326,16 +347,25 @@ export function reconcileMounts(
           force,
           localOverride,
         });
-        if (didPullChangeLocal(pullRes, r.lockedCommit)) changedLocal = true;
+        if (didPullChangeLocal(pullRes, r.lockedCommit)) {
+          changedLocal = true;
+          changedMountPaths.add(r.to);
+        }
         if (pullRes.conflicts.length > 0) {
           hasConflicts = true;
-          mountResults.push({
-            ...base,
-            finalState: "conflicted",
-            action: "conflict",
-            pull: pullRes,
-            conflicts: [...pullRes.conflicts],
-          });
+          mountResults.push(
+            enrichWithPullMeta(
+              {
+                ...base,
+                finalState: "conflicted",
+                action: "conflict",
+                pull: pullRes,
+                conflicts: [...pullRes.conflicts],
+              },
+              pullRes,
+              r,
+            ),
+          );
         } else {
           const [postCheck] = checkMounts(cwd, {
             mountName: r.name,
@@ -351,21 +381,33 @@ export function reconcileMounts(
               (postCheck.upstreamDeleted?.length ?? 0) > 0
                 ? [...postCheck.upstreamDeleted]
                 : [...(pullRes.keptLocal || [])];
-            mountResults.push({
-              ...base,
-              finalState: postCheck.state,
-              action: "conflict",
-              reason: "modify/delete conflict (locally forked/modified file was deleted upstream)",
-              pull: pullRes,
-              conflicts: conflictFiles,
-            });
+            mountResults.push(
+              enrichWithPullMeta(
+                {
+                  ...base,
+                  finalState: postCheck.state,
+                  action: "conflict",
+                  reason: "modify/delete conflict (locally forked/modified file was deleted upstream)",
+                  pull: pullRes,
+                  conflicts: conflictFiles,
+                },
+                pullRes,
+                r,
+              ),
+            );
           } else {
-            mountResults.push({
-              ...base,
-              finalState: postCheck.state,
-              action: "pulled",
-              pull: pullRes,
-            });
+            mountResults.push(
+              enrichWithPullMeta(
+                {
+                  ...base,
+                  finalState: postCheck.state,
+                  action: "pulled",
+                  pull: pullRes,
+                },
+                pullRes,
+                r,
+              ),
+            );
           }
         }
         continue;
@@ -456,16 +498,25 @@ export function reconcileMounts(
           force,
           localOverride,
         });
-        if (didPullChangeLocal(pullRes, r.lockedCommit)) changedLocal = true;
+        if (didPullChangeLocal(pullRes, r.lockedCommit)) {
+          changedLocal = true;
+          changedMountPaths.add(r.to);
+        }
         if (pullRes.conflicts.length > 0) {
           hasConflicts = true;
-          mountResults.push({
-            ...base,
-            finalState: "conflicted",
-            action: "conflict",
-            pull: pullRes,
-            conflicts: [...pullRes.conflicts],
-          });
+          mountResults.push(
+            enrichWithPullMeta(
+              {
+                ...base,
+                finalState: "conflicted",
+                action: "conflict",
+                pull: pullRes,
+                conflicts: [...pullRes.conflicts],
+              },
+              pullRes,
+              r,
+            ),
+          );
           continue;
         }
 
@@ -487,30 +538,42 @@ export function reconcileMounts(
             (postCheck.upstreamDeleted?.length ?? 0) > 0
               ? [...postCheck.upstreamDeleted]
               : [...(pullRes.keptLocal || [])];
-          mountResults.push({
-            ...base,
-            finalState: postCheck.state,
-            action: "conflict",
-            reason: "modify/delete conflict (file modified/forked locally but deleted upstream)",
-            pull: pullRes,
-            conflicts: conflictFiles,
-          });
+          mountResults.push(
+            enrichWithPullMeta(
+              {
+                ...base,
+                finalState: postCheck.state,
+                action: "conflict",
+                reason: "modify/delete conflict (file modified/forked locally but deleted upstream)",
+                pull: pullRes,
+                conflicts: conflictFiles,
+              },
+              pullRes,
+              r,
+            ),
+          );
           continue;
         }
 
         if (postCheck.state === "local-edits") {
           const elig = evaluatePushEligibility(postCheck, pullRes);
           if (!elig.eligible) {
-            mountResults.push(elig.result);
+            mountResults.push(enrichWithPullMeta(elig.result, pullRes, r));
             continue;
           }
           const idx =
-            mountResults.push({
-              ...base,
-              finalState: postCheck.state,
-              action: "pulled",
-              pull: pullRes,
-            }) - 1;
+            mountResults.push(
+              enrichWithPullMeta(
+                {
+                  ...base,
+                  finalState: postCheck.state,
+                  action: "pulled",
+                  pull: pullRes,
+                },
+                pullRes,
+                r,
+              ),
+            ) - 1;
           pendingPushes.push({
             idx,
             name: r.name,
@@ -523,12 +586,18 @@ export function reconcileMounts(
             postState: postCheck.state,
           });
         } else {
-          mountResults.push({
-            ...base,
-            finalState: postCheck.state,
-            action: "pulled",
-            pull: pullRes,
-          });
+          mountResults.push(
+            enrichWithPullMeta(
+              {
+                ...base,
+                finalState: postCheck.state,
+                action: "pulled",
+                pull: pullRes,
+              },
+              pullRes,
+              r,
+            ),
+          );
         }
       }
     } catch (err) {
@@ -603,7 +672,20 @@ export function reconcileMounts(
     exitCode = 3;
   }
 
-  return {
+  const stagedPaths = changedLocal ? ["graft.json", ...[...changedMountPaths].sort((a, b) => a.localeCompare(b))] : [];
+  const hasPeerDependencyIssues = mountResults.some(
+    (m) => m.peerDependencies?.some((d) => d.status !== "ok") ?? false,
+  );
+  const requiresNativeRebuild = mountResults.some(
+    (m) =>
+      Boolean(m.nativeRebuild) &&
+      (m.action === "pulled" ||
+        m.action === "merged-and-pushed" ||
+        m.action === "would-pull" ||
+        m.action === "would-merge-and-push"),
+  );
+
+  const report: ReconcileReport = {
     ok: exitCode === 0,
     exitCode,
     mode,
@@ -612,7 +694,14 @@ export function reconcileMounts(
     pushedUpstream,
     hasConflicts,
     hasErrors,
+    hasPeerDependencyIssues,
+    requiresNativeRebuild,
+    stagedPaths,
     mounts: mountResults,
     verification,
   };
+  const prMeta = formatReconcilePrMarkdown(report);
+  report.prTitle = prMeta.title;
+  report.prBody = prMeta.body;
+  return report;
 }

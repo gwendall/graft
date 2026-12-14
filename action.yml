@@ -1,0 +1,380 @@
+name: "Graft Reconcile"
+description: "Fast, fail-closed bidirectional Graft reconciliation with zero-install noop pre-check, mount-only PR staging, upstream changelogs, and peerDependency checks."
+
+inputs:
+  token:
+    description: "GitHub token with contents:write and pull-requests:write on the consumer and upstream repositories."
+    required: false
+    default: ${{ github.token }}
+  mode:
+    description: "Reconciliation mode: both, pull, or push."
+    required: false
+    default: "both"
+  verify:
+    description: "Optional verification command run after pull/merge and before any upstream push (e.g. 'pnpm typecheck && pnpm test')."
+    required: false
+    default: ""
+  install-command:
+    description: "Optional dependency installation command (e.g. 'pnpm install --frozen-lockfile'). Only executed when the fast pre-check detects drift."
+    required: false
+    default: ""
+  branch:
+    description: "Consumer pull request branch name for synced upstream changes."
+    required: false
+    default: "chore/graft-sync"
+  branch-prefix:
+    description: "Branch prefix used when pushing local edits upstream."
+    required: false
+    default: "graft/reconcile"
+  allow-deletes:
+    description: "Allow propagating local file deletions upstream."
+    required: false
+    default: "false"
+  dry-run:
+    description: "Compute reconciliation plan without mutating files or pushing."
+    required: false
+    default: "false"
+  auto-merge:
+    description: "Enable GitHub auto-merge (--squash) on clean consumer sync PRs (disabled automatically on conflicts, failed verify, missing peerDeps, or nativeRebuild)."
+    required: false
+    default: "false"
+  auto-merge-upstream:
+    description: "Enable GitHub auto-merge (--squash) on upstream PRs opened for pushed local edits."
+    required: false
+    default: "false"
+  upstream-pr-footer:
+    description: "Optional extra Markdown appended to upstream PR descriptions (e.g. repository-specific PR checklist)."
+    required: false
+    default: ""
+  git-user-name:
+    description: "Git commit author name for sync commits."
+    required: false
+    default: "graft-reconciler[bot]"
+  git-user-email:
+    description: "Git commit author email for sync commits."
+    required: false
+    default: "graft-reconciler[bot]@users.noreply.github.com"
+
+outputs:
+  skipped-noop:
+    description: "Whether the run exited early during fast pre-check because all mounts were already in-sync."
+    value: ${{ steps.precheck.outputs.noop }}
+  changed:
+    description: "Whether local consumer files were changed."
+    value: ${{ steps.reconcile.outputs.changed_local }}
+  pushed-upstream:
+    description: "Whether local edits were pushed upstream."
+    value: ${{ steps.reconcile.outputs.pushed_upstream }}
+  exit-code:
+    description: "Exit code returned by graft reconcile (0=ok, 1=error, 2=conflict, 3=verify-failed)."
+    value: ${{ steps.reconcile.outputs.exit_code }}
+  pr-url:
+    description: "URL of the opened or updated consumer pull request, if any."
+    value: ${{ steps.consumer_pr.outputs.pr_url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Prepare pinned Graft CLI
+      id: prepare
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "$ACTION_PATH/dist/bin/graft.js" ]; then
+          npm --prefix "$ACTION_PATH" ci --ignore-scripts
+          npm --prefix "$ACTION_PATH" run build
+        fi
+        echo "bin=$ACTION_PATH/dist/bin/graft.js" >> "$GITHUB_OUTPUT"
+
+    - name: Configure Git credentials
+      shell: bash
+      env:
+        SYNC_TOKEN: ${{ inputs.token }}
+        GIT_USER_NAME: ${{ inputs.git-user-name }}
+        GIT_USER_EMAIL: ${{ inputs.git-user-email }}
+      run: |
+        set -euo pipefail
+        git config --global user.name "$GIT_USER_NAME"
+        git config --global user.email "$GIT_USER_EMAIL"
+        if [ -n "$SYNC_TOKEN" ]; then
+          git config --global url."https://x-access-token:${SYNC_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:${SYNC_TOKEN}@github.com/".insteadOf "git@github.com:"
+        fi
+
+    - name: Fast drift pre-check (skips dependency install when in-sync)
+      id: precheck
+      shell: bash
+      env:
+        GRAFT_BIN: ${{ steps.prepare.outputs.bin }}
+        GRAFT_GIT_PROTOCOL: https
+      run: |
+        set +e
+        node "$GRAFT_BIN" check --fetch --json > "$RUNNER_TEMP/graft-precheck.json"
+        CHECK_EXIT=$?
+        set -e
+        if [ "$CHECK_EXIT" -eq 0 ]; then
+          echo "All Graft mounts are in-sync; skipping install and reconcile."
+          echo "noop=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Drift detected (check exit=$CHECK_EXIT); proceeding to full reconciliation."
+          echo "noop=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Install workspace dependencies (only on drift)
+      if: steps.precheck.outputs.noop != 'true' && inputs.install-command != ''
+      shell: bash
+      env:
+        INSTALL_CMD: ${{ inputs.install-command }}
+      run: |
+        set -euo pipefail
+        bash -c "$INSTALL_CMD"
+
+    - name: Run graft reconcile
+      id: reconcile
+      if: steps.precheck.outputs.noop != 'true'
+      shell: bash
+      env:
+        GRAFT_BIN: ${{ steps.prepare.outputs.bin }}
+        GRAFT_GIT_PROTOCOL: https
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_BRANCH_PREFIX: ${{ inputs.branch-prefix }}
+        INPUT_VERIFY: ${{ inputs.verify }}
+        INPUT_ALLOW_DELETES: ${{ inputs.allow-deletes }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        ARGS=("reconcile" "--mode" "$INPUT_MODE" "--branch-prefix" "$INPUT_BRANCH_PREFIX" "--remote" "--pr-body" "$RUNNER_TEMP/graft-pr-body.md" "--json")
+        if [ -n "$INPUT_VERIFY" ]; then
+          ARGS+=("--verify" "$INPUT_VERIFY")
+        fi
+        if [ "$INPUT_ALLOW_DELETES" = "true" ]; then
+          ARGS+=("--allow-deletes")
+        fi
+        if [ "$INPUT_DRY_RUN" = "true" ]; then
+          ARGS+=("--dry-run")
+        fi
+        set +e
+        node "$GRAFT_BIN" "${ARGS[@]}" > "$RUNNER_TEMP/graft-reconcile.json"
+        EXIT_CODE=$?
+        set -e
+        cat "$RUNNER_TEMP/graft-reconcile.json"
+        echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
+        node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const out = process.env.GITHUB_OUTPUT;
+          const raw = fs.readFileSync(path.join(process.env.RUNNER_TEMP, "graft-reconcile.json"), "utf8").trim();
+          let validJson = false;
+          let report = {
+            ok: false,
+            exitCode: 1,
+            changedLocal: false,
+            pushedUpstream: false,
+            hasConflicts: false,
+            hasPeerDependencyIssues: false,
+            requiresNativeRebuild: false,
+            stagedPaths: [],
+            prTitle: "chore(graft): sync grafted sources",
+            mounts: [],
+          };
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.mounts)) {
+              report = parsed;
+              validJson = true;
+            }
+          } catch {}
+          const append = (k, v) => fs.appendFileSync(out, `${k}=${v}\n`);
+          append("valid_json", String(validJson));
+          append("changed_local", String(Boolean(report.changedLocal)));
+          append("pushed_upstream", String(Boolean(report.pushedUpstream)));
+          append("has_conflicts", String(Boolean(report.hasConflicts)));
+          append("has_peer_dep_issues", String(Boolean(report.hasPeerDependencyIssues)));
+          append("requires_native_rebuild", String(Boolean(report.requiresNativeRebuild)));
+          append("pr_title", String(report.prTitle || "chore(graft): sync grafted sources").replace(/[\r\n]+/g, " "));
+        '
+
+    - name: Open or update upstream PR(s) for pushed local edits
+      if: steps.precheck.outputs.noop != 'true' && steps.reconcile.outputs.valid_json == 'true' && steps.reconcile.outputs.pushed_upstream == 'true' && inputs.dry-run != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        AUTO_MERGE_UPSTREAM: ${{ inputs.auto-merge-upstream }}
+        UPSTREAM_PR_FOOTER: ${{ inputs.upstream-pr-footer }}
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { execFileSync } = require("node:child_process");
+          const report = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, "graft-reconcile.json"), "utf8"));
+          const wantAutoMerge = process.env.AUTO_MERGE_UPSTREAM === "true";
+          const footer = (process.env.UPSTREAM_PR_FOOTER || "").trim();
+
+          const tryAutoMerge = (repo, prRef) => {
+            if (!wantAutoMerge) return;
+            try {
+              execFileSync("gh", ["pr", "merge", "--auto", "--squash", "--repo", repo, String(prRef)], { encoding: "utf8", stdio: "pipe" });
+              console.log(`Enabled auto-merge on ${repo}#${prRef}`);
+            } catch (err) {
+              console.log(`Auto-merge skipped on ${repo}#${prRef}: ${err.stderr?.toString().trim() || err.message}`);
+            }
+          };
+
+          for (const m of report.mounts || []) {
+            if (!m.push || (!m.push.remotePushed && !m.push.remoteUpToDate) || !m.push.branch) continue;
+            const existing = JSON.parse(
+              execFileSync("gh", ["pr", "list", "--repo", m.repo, "--head", m.push.branch, "--state", "open", "--json", "number,url"], { encoding: "utf8" })
+            );
+            if (existing.length > 0) {
+              console.log(`Upstream PR already open for ${m.name}: ${existing[0].url}`);
+              tryAutoMerge(m.repo, existing[0].number);
+              continue;
+            }
+            const touched = [...(m.push.pushed || []), ...(m.push.added || []), ...(m.push.deleted || [])];
+            const bodyParts = [
+              `Automated upstream reconciliation pushed from \`${process.env.GITHUB_REPOSITORY}\` via \`graft reconcile\`.`,
+              "",
+              `- Mount: \`${m.name}\` (\`${m.to}\` -> \`${m.from}\`)`,
+              `- Files (${touched.length}): ${touched.slice(0, 20).map((f) => `\`${f}\``).join(", ")}${touched.length > 20 ? " ..." : ""}`,
+            ];
+            if (footer) {
+              bodyParts.push("", footer);
+            }
+            const url = execFileSync(
+              "gh",
+              [
+                "pr", "create",
+                "--repo", m.repo,
+                "--head", m.push.branch,
+                "--base", m.ref || "main",
+                "--title", `chore(graft): reconcile ${m.name} from ${process.env.GITHUB_REPOSITORY}`,
+                "--body", bodyParts.join("\n"),
+              ],
+              { encoding: "utf8" }
+            ).trim();
+            console.log(`Opened upstream PR for ${m.name}: ${url}`);
+            tryAutoMerge(m.repo, url);
+          }
+        '
+
+    - name: Open or update consumer sync PR (strict mount-only staging)
+      id: consumer_pr
+      if: steps.precheck.outputs.noop != 'true' && steps.reconcile.outputs.valid_json == 'true' && steps.reconcile.outputs.changed_local == 'true' && inputs.dry-run != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PR_BRANCH: ${{ inputs.branch }}
+        PR_TITLE: ${{ steps.reconcile.outputs.pr_title }}
+        EXIT_CODE: ${{ steps.reconcile.outputs.exit_code }}
+        HAS_PEER_DEP_ISSUES: ${{ steps.reconcile.outputs.has_peer_dep_issues }}
+        REQUIRES_NATIVE_REBUILD: ${{ steps.reconcile.outputs.requires_native_rebuild }}
+        AUTO_MERGE: ${{ inputs.auto-merge }}
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { execFileSync } = require("node:child_process");
+
+          const report = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, "graft-reconcile.json"), "utf8"));
+          const stagedPaths = Array.isArray(report.stagedPaths) && report.stagedPaths.length > 0
+            ? report.stagedPaths
+            : ["graft.json", ...report.mounts.map((m) => m.to)];
+          const branch = process.env.PR_BRANCH || "chore/graft-sync";
+          const title = process.env.PR_TITLE || "chore(graft): sync grafted sources";
+          const bodyFile = path.join(process.env.RUNNER_TEMP, "graft-pr-body.md");
+          const isDraft = process.env.EXIT_CODE !== "0" || process.env.HAS_PEER_DEP_ISSUES === "true";
+          const canAutoMerge =
+            process.env.AUTO_MERGE === "true" &&
+            !isDraft &&
+            process.env.REQUIRES_NATIVE_REBUILD !== "true";
+
+          const rawBranch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();
+          const baseBranch = rawBranch && rawBranch !== "HEAD" ? rawBranch : (process.env.GITHUB_REF_NAME || "main");
+          execFileSync("git", ["checkout", "-B", branch], { stdio: "inherit" });
+          // Stage ONLY graft.json and changed mount directories (never dirty build artifacts from --verify!)
+          execFileSync("git", ["add", "-A", "--", ...stagedPaths], { stdio: "inherit" });
+
+          const diffStat = execFileSync("git", ["diff", "--cached", "--name-only"], { encoding: "utf8" }).trim();
+          if (!diffStat) {
+            console.log("No staged changes in Graft mount paths; skipping consumer PR.");
+            process.exit(0);
+          }
+
+          execFileSync("git", ["commit", "-m", title], { stdio: "inherit" });
+
+          // Fetch existing remote sync branch (if any) so we can skip redundant pushes and use safe --force-with-lease
+          let remoteTree = "";
+          try {
+            execFileSync("git", ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { stdio: "pipe" });
+            remoteTree = execFileSync("git", ["rev-parse", `refs/remotes/origin/${branch}^{tree}`], { encoding: "utf8", stdio: "pipe" }).trim();
+          } catch {}
+          const localTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8", stdio: "pipe" }).trim();
+
+          if (remoteTree && remoteTree === localTree) {
+            console.log(`Remote branch ${branch} already matches reconciled tree; skipping push.`);
+          } else {
+            const pushArgs = remoteTree
+              ? ["push", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`]
+              : ["push", "origin", `HEAD:refs/heads/${branch}`];
+            execFileSync("git", pushArgs, { stdio: "inherit" });
+          }
+
+          const existing = JSON.parse(
+            execFileSync("gh", ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,isDraft"], { encoding: "utf8" })
+          );
+
+          let prUrl = "";
+          if (existing.length > 0) {
+            const num = String(existing[0].number);
+            prUrl = existing[0].url;
+            execFileSync("gh", ["pr", "edit", num, "--title", title, "--body-file", bodyFile], { stdio: "inherit" });
+            if (isDraft && !existing[0].isDraft) {
+              try { execFileSync("gh", ["pr", "ready", "--undo", num], { stdio: "pipe" }); } catch {}
+            } else if (!isDraft && existing[0].isDraft) {
+              try { execFileSync("gh", ["pr", "ready", num], { stdio: "pipe" }); } catch {}
+            }
+            console.log(`Updated consumer PR: ${prUrl}`);
+          } else {
+            const createArgs = ["pr", "create", "--head", branch, "--base", baseBranch, "--title", title, "--body-file", bodyFile];
+            if (isDraft) createArgs.push("--draft");
+            prUrl = execFileSync("gh", createArgs, { encoding: "utf8" }).trim();
+            console.log(`Opened consumer PR: ${prUrl}`);
+          }
+
+          if (canAutoMerge && prUrl) {
+            try {
+              execFileSync("gh", ["pr", "merge", "--auto", "--squash", prUrl], { encoding: "utf8", stdio: "pipe" });
+              console.log(`Enabled auto-merge on ${prUrl}`);
+            } catch (err) {
+              console.log(`Auto-merge skipped: ${err.stderr?.toString().trim() || err.message}`);
+            }
+          }
+
+          if (prUrl && process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr_url=${prUrl}\n`);
+          }
+        '
+
+    - name: Fail closed on invalid JSON, unexpected exit codes, or aborted upstream push
+      if: >-
+        steps.precheck.outputs.noop != 'true' && (
+          steps.reconcile.outputs.valid_json != 'true' ||
+          (steps.reconcile.outputs.exit_code != '0' && steps.reconcile.outputs.exit_code != '2' && steps.reconcile.outputs.exit_code != '3') ||
+          (steps.reconcile.outputs.exit_code == '3' && steps.reconcile.outputs.changed_local != 'true')
+        )
+      shell: bash
+      env:
+        VALID_JSON: ${{ steps.reconcile.outputs.valid_json }}
+        EXIT_CODE: ${{ steps.reconcile.outputs.exit_code }}
+        CHANGED_LOCAL: ${{ steps.reconcile.outputs.changed_local }}
+      run: |
+        if [ "$VALID_JSON" != "true" ]; then
+          echo "::error::graft reconcile did not emit a valid JSON report with mounts (exit_code=${EXIT_CODE})."
+        elif [ "$EXIT_CODE" = "3" ]; then
+          echo "::error::graft reconcile --verify failed and aborted upstream push (no draft consumer PR was created to surface the failure)."
+        else
+          echo "::error::graft reconcile exited with unexpected status code ${EXIT_CODE}."
+        fi
+        exit 1
