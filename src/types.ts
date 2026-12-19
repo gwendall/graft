@@ -8,6 +8,7 @@ export interface GraftMountConfig {
   exclude?: string[];
   forked?: string[];
   mode?: "both" | "pull";
+  peerDepsFrom?: string | string[];
   header: boolean;
   commit?: string;
   fileCommits?: Record<string, string>;
@@ -268,11 +269,13 @@ export interface CacheCleanResult {
 
 export interface GitTreeSnapshot {
   commit: string | null;
+  treeOid?: string | null;
   exists: boolean;
   isGitTree: true;
   files: string[];
   prefetch(rels: string[]): void;
   readFile(rel: string): Buffer;
+  getBlobOid?(rel: string): string | null;
   getMode(rel: string): number;
   hasExactFile(rel: string): boolean;
   findCaseInsensitiveFile(rel: string): string | null;
@@ -352,10 +355,12 @@ export interface ParsedGitRemoteUrl {
 export interface SyncUpstreamSource {
   isGitTree: boolean;
   commit: string | null;
+  treeOid?: string | null;
   exists: boolean;
   srcLabel: string;
   files: string[];
   readFile(rel: string): Buffer;
+  getBlobOid?(rel: string): string | null;
   prefetch(rels: string[]): void;
   hasExactFile(rel: string): boolean;
   findCaseInsensitiveFile(rel: string): string | null;

@@ -15,9 +15,13 @@ import {
 import {
   getGitVersion,
   getSourceCacheLockKey,
+  isCommitSha,
   isGitRepo,
+  readGitTreeSnapshot,
   resolveSourceRepo,
+  runGit,
   withCacheLocks,
+  withGraftSession,
 } from "./git.js";
 import { listLinks } from "./links.js";
 import { readManifest } from "./manifest.js";
@@ -56,12 +60,13 @@ export function checkMounts(
     skipOverlapCheck?: boolean;
   } = {},
 ): CheckMountReport[] {
-  const manifest = readManifest(cwd);
-  if (!skipOverlapCheck) {
-    assertNoManifestOverlaps(manifest);
-  }
-  const names = resolveMountNames(manifest, mountName);
-  const report: CheckMountReport[] = [];
+  return withGraftSession(() => {
+    const manifest = readManifest(cwd);
+    if (!skipOverlapCheck) {
+      assertNoManifestOverlaps(manifest);
+    }
+    const names = resolveMountNames(manifest, mountName);
+    const report: CheckMountReport[] = [];
 
   for (const name of names) {
     const mount = manifest.mounts[name];
@@ -132,7 +137,7 @@ export function checkMounts(
         withReadableSource(
           resolved.dir,
           mount,
-          { isLocalCheckout: resolved.isLocalCheckout, fromLocal },
+          { isLocalCheckout: resolved.isLocalCheckout, fromLocal, preload: "none" },
           (source, note) => {
             sourceNote = note;
             if (source.exists) {
@@ -140,14 +145,54 @@ export function checkMounts(
               upstreamCommit = source.commit;
               sourceManifest = readSourceManifestFromSource(source);
               if (sourceManifest?.peerDependencies) {
-                peerDependencies = checkPeerDependencies(cwd, mount.to, sourceManifest.peerDependencies);
+                peerDependencies = checkPeerDependencies(cwd, mount.to, sourceManifest.peerDependencies, {
+                  peerDepsFrom: mount.peerDepsFrom,
+                });
               }
               const upFiles = source.files;
               const upSet = new Set(upFiles);
-              for (const rel of upFiles) {
-                const upHash = hashCanonicalBuffer(source.readFile(rel), rel, { stripHeader });
-                if (!Object.hasOwn(lockedFiles, rel)) upstreamAdded.push(rel);
-                else if (upHash !== lockedFiles[rel]) upstreamChanged.push(rel);
+
+              // Fast-path: when upstream is a Git tree and `mount.commit` is available in the repo,
+              // compare Merkle tree OID / per-file blob OIDs before fetching or hashing blobs!
+              let filesToHash: string[] | null = null;
+              if (source.isGitTree && source.commit && mount.commit && isCommitSha(mount.commit)) {
+                if (source.commit === mount.commit) {
+                  filesToHash = upFiles.filter((rel) => !Object.hasOwn(lockedFiles, rel));
+                } else {
+                  const cleanFrom = mount.from.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/g, "") || ".";
+                  const treeSpec = cleanFrom === "." ? `${mount.commit}^{tree}` : `${mount.commit}:${cleanFrom}^{tree}`;
+                  const lockedTreeOid = runGit(["rev-parse", "--verify", treeSpec], resolved.dir, { allowFailure: true });
+                  if (lockedTreeOid) {
+                    if (source.treeOid && lockedTreeOid === source.treeOid) {
+                      filesToHash = upFiles.filter((rel) => !Object.hasOwn(lockedFiles, rel));
+                    } else if (source.getBlobOid) {
+                      const lockedSnap = readGitTreeSnapshot(resolved.dir, mount.commit, mount.from, {
+                        include: mount.include,
+                        exclude: mount.exclude,
+                        preload: "none",
+                      });
+                      filesToHash = upFiles.filter((rel) => {
+                        if (!Object.hasOwn(lockedFiles, rel)) return true;
+                        const upOid = source.getBlobOid?.(rel);
+                        const lockedOid = lockedSnap.getBlobOid?.(rel);
+                        return !upOid || !lockedOid || upOid !== lockedOid;
+                      });
+                    }
+                  }
+                }
+              }
+
+              const toInspect = filesToHash ?? upFiles;
+              if (toInspect.length > 0) {
+                source.prefetch(toInspect);
+              }
+              for (const rel of toInspect) {
+                if (!Object.hasOwn(lockedFiles, rel)) {
+                  upstreamAdded.push(rel);
+                } else {
+                  const upHash = hashCanonicalBuffer(source.readFile(rel), rel, { stripHeader });
+                  if (upHash !== lockedFiles[rel]) upstreamChanged.push(rel);
+                }
               }
               for (const rel of Object.keys(lockedFiles)) {
                 if (!matchesPatterns(rel, mount.include, mount.exclude)) continue;
@@ -215,15 +260,18 @@ export function checkMounts(
     });
   }
 
-  return report;
+    return report;
+  });
 }
 
 /**
  * Full environment, multi-machine link, and repository health check.
  */
 export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote?: boolean } = {}): DoctorReport {
-  const warnings: string[] = [];
-  const errors: string[] = [];
+  return withGraftSession(() => {
+    const warnings: string[] = [];
+    const errors: string[] = [];
+    const groupedCheckoutWarnings = new Map<string, { repo: string; warning: string; mounts: string[] }>();
   const gitVersion = getGitVersion();
   if (!gitVersion) {
     errors.push("Git is not installed or not on PATH.");
@@ -333,18 +381,32 @@ export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote
       const resolved = resolveSourceRepo(cwd, mount, { mountName: name, fetchRemote: false });
       if (resolved.isLocalCheckout && isGitRepo(resolved.dir)) {
         const st = inspectLocalCheckoutState(resolved.dir, mount);
+        let groupable = false;
         if (st.originAheadOfLocal) {
           localCheckoutWarning = `Local upstream "${st.refBranch}" is behind "origin/${st.refBranch}" (graft reads latest "origin/${st.refBranch}").`;
-          warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
+          groupable = true;
         } else if (st.originDivergedFromLocal) {
           localCheckoutWarning = `Local upstream "${st.refBranch}" and "origin/${st.refBranch}" have diverged.`;
-          warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
+          groupable = true;
         } else if (!st.onExpectedRef) {
           localCheckoutWarning = `Local upstream checkout is on branch "${st.currentBranch}" (mount tracks "${mount.ref || "main"}").`;
-          warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
+          groupable = true;
         } else if (st.dirtyInFrom.length > 0) {
           localCheckoutWarning = `Local upstream checkout has ${st.dirtyInFrom.length} uncommitted file(s) in "${mount.from}".`;
           warnings.push(`Mount "${name}": ${localCheckoutWarning}`);
+        }
+        if (groupable && localCheckoutWarning) {
+          const gKey = `${path.resolve(resolved.dir)}::${localCheckoutWarning}`;
+          const existing = groupedCheckoutWarnings.get(gKey);
+          if (existing) {
+            existing.mounts.push(name);
+          } else {
+            groupedCheckoutWarnings.set(gKey, {
+              repo: mount.repo || resolved.dir,
+              warning: localCheckoutWarning,
+              mounts: [name],
+            });
+          }
         }
       }
     } catch {
@@ -355,6 +417,14 @@ export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote
       ...check,
       localCheckoutWarning,
     });
+  }
+
+  for (const group of groupedCheckoutWarnings.values()) {
+    if (group.mounts.length === 1) {
+      warnings.push(`Mount "${group.mounts[0]}": ${group.warning}`);
+    } else {
+      warnings.push(`Mounts (${group.mounts.length}) on "${group.repo}": ${group.warning}`);
+    }
   }
 
   const cacheInfo = inspectCache({ fast: true });
@@ -390,4 +460,5 @@ export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote
     warnings,
     errors,
   };
+  });
 }

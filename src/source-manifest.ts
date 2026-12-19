@@ -205,11 +205,174 @@ export function satisfiesVersionRange(installedSpec: string, requiredRange: stri
   });
 }
 
-function collectCandidatePackageJsons(cwd: string, mountTo: string): string[] {
+function readWorkspacePatterns(rootAbs: string): string[] {
+  const patterns: string[] = [];
+
+  // 1. pnpm-workspace.yaml (minimal zero-dep YAML list parser for `packages:`)
+  const pnpmWs = path.join(rootAbs, "pnpm-workspace.yaml");
+  if (fs.existsSync(pnpmWs) && fs.lstatSync(pnpmWs).isFile()) {
+    try {
+      const raw = fs.readFileSync(pnpmWs, "utf8");
+      let inPackages = false;
+      for (const rawLine of raw.split(/\r?\n/)) {
+        const line = rawLine.replace(/\s+#.*$/, "");
+        if (!line.trim()) continue;
+        if (/^packages\s*:\s*$/.test(line.trim())) {
+          inPackages = true;
+          continue;
+        }
+        if (inPackages) {
+          const item = line.match(/^\s+-\s+(.+?)\s*$/);
+          if (item) {
+            const val = item[1].replace(/^['"]|['"]$/g, "").trim();
+            if (val) patterns.push(val);
+          } else if (!/^\s/.test(line)) {
+            inPackages = false;
+          }
+        }
+      }
+    } catch {
+      // ignore unreadable pnpm-workspace.yaml
+    }
+  }
+
+  // 2. package.json `workspaces` (npm / yarn / bun)
+  const rootPkg = path.join(rootAbs, "package.json");
+  if (patterns.length === 0 && fs.existsSync(rootPkg) && fs.lstatSync(rootPkg).isFile()) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(rootPkg, "utf8")) as Record<string, unknown>;
+      const ws = parsed.workspaces;
+      const list = Array.isArray(ws)
+        ? ws
+        : ws && typeof ws === "object" && Array.isArray((ws as Record<string, unknown>).packages)
+          ? ((ws as Record<string, unknown>).packages as unknown[])
+          : [];
+      for (const item of list) {
+        if (typeof item === "string" && item.trim()) patterns.push(item.trim());
+      }
+    } catch {
+      // ignore invalid root package.json
+    }
+  }
+
+  return patterns;
+}
+
+function expandWorkspacePatternDirs(rootAbs: string, pattern: string): string[] {
+  const clean = pattern.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!clean || clean.includes("..")) return [];
+  const segs = clean.split("/").filter(Boolean);
+  const out: string[] = [];
+
+  const walk = (dir: string, idx: number, depth: number): void => {
+    if (depth > 4) return;
+    if (idx >= segs.length) {
+      out.push(dir);
+      return;
+    }
+    const seg = segs[idx];
+    if (seg === "**") {
+      // Match zero or more directories
+      walk(dir, idx + 1, depth);
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.isSymbolicLink()) continue;
+        if (e.name === "node_modules" || e.name === ".git" || e.name.startsWith(".")) continue;
+        walk(path.join(dir, e.name), idx, depth + 1);
+      }
+      return;
+    }
+    if (seg.includes("*")) {
+      const re = new RegExp(`^${seg.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.isSymbolicLink()) continue;
+        if (e.name === "node_modules" || e.name === ".git") continue;
+        if (re.test(e.name)) {
+          walk(path.join(dir, e.name), idx + 1, depth + 1);
+        }
+      }
+      return;
+    }
+    const next = path.join(dir, seg);
+    try {
+      const st = fs.lstatSync(next);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        walk(next, idx + 1, depth + 1);
+      }
+    } catch {
+      // missing
+    }
+  };
+
+  walk(rootAbs, 0, 0);
+  return out;
+}
+
+function collectWorkspacePackageJsons(rootAbs: string, excludeSeen: Set<string>): string[] {
+  const rawPatterns = readWorkspacePatterns(rootAbs);
+  if (rawPatterns.length === 0) return [];
+
+  const positive = rawPatterns.filter((p) => !p.startsWith("!"));
+  const negative = rawPatterns
+    .filter((p) => p.startsWith("!"))
+    .map((p) => p.slice(1).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""));
+
+  const isExcluded = (relDir: string): boolean =>
+    negative.some((neg) => relDir === neg || relDir.startsWith(`${neg}/`));
+
+  const found: string[] = [];
+  const seen = new Set<string>(excludeSeen);
+  for (const pat of positive) {
+    for (const dir of expandWorkspacePatternDirs(rootAbs, pat)) {
+      const relDir = path.relative(rootAbs, dir).replace(/\\/g, "/");
+      if (isExcluded(relDir)) continue;
+      const pkg = path.join(dir, "package.json");
+      if (!seen.has(pkg) && fs.existsSync(pkg) && fs.lstatSync(pkg).isFile()) {
+        seen.add(pkg);
+        found.push(pkg);
+      }
+    }
+  }
+  found.sort((a, b) => a.localeCompare(b));
+  return found;
+}
+
+function collectExplicitPackageJsons(rootAbs: string, peerDepsFrom: string | string[]): string[] {
+  const list = Array.isArray(peerDepsFrom) ? peerDepsFrom : [peerDepsFrom];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const target = path.resolve(rootAbs, raw.trim());
+    const rel = path.relative(rootAbs, target);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    const candidate =
+      fs.existsSync(target) && fs.lstatSync(target).isDirectory() ? path.join(target, "package.json") : target;
+    if (!seen.has(candidate) && fs.existsSync(candidate) && fs.lstatSync(candidate).isFile()) {
+      seen.add(candidate);
+      found.push(candidate);
+    }
+  }
+  return found;
+}
+
+function collectCandidatePackageJsons(cwd: string, mountTo: string): { ancestors: string[]; hasOwnPackageJson: boolean } {
   const rootAbs = path.resolve(cwd);
   const startAbs = path.resolve(rootAbs, mountTo);
   const found: string[] = [];
   const seen = new Set<string>();
+  let hasOwnPackageJson = false;
   let cur = startAbs;
 
   while (true) {
@@ -217,6 +380,9 @@ function collectCandidatePackageJsons(cwd: string, mountTo: string): string[] {
     if (!seen.has(candidate) && fs.existsSync(candidate) && fs.lstatSync(candidate).isFile()) {
       seen.add(candidate);
       found.push(candidate);
+      if (cur !== rootAbs) {
+        hasOwnPackageJson = true;
+      }
     }
     if (cur === rootAbs) break;
     const parent = path.dirname(cur);
@@ -231,7 +397,7 @@ function collectCandidatePackageJsons(cwd: string, mountTo: string): string[] {
   if (!seen.has(rootPkg) && fs.existsSync(rootPkg) && fs.lstatSync(rootPkg).isFile()) {
     found.push(rootPkg);
   }
-  return found;
+  return { ancestors: found, hasOwnPackageJson };
 }
 
 function readPackageDeps(pkgPath: string): Record<string, string> {
@@ -255,35 +421,85 @@ function readPackageDeps(pkgPath: string): Record<string, string> {
 
 /**
  * Audits upstream `peerDependencies` against the consumer's nearest package.json (walking up to repo root).
+ * In workspace monorepos (`pnpm-workspace.yaml` or `package.json#workspaces`), when a mount lives in a
+ * shared directory without its own package.json (e.g. `packages/vendor/...`), also checks workspace
+ * members so apps declaring the dependency (e.g. `apps/web/package.json`) don't trigger false positives.
  */
 export function checkPeerDependencies(
   cwd: string,
   mountTo: string,
   peerDependencies: Record<string, string> | undefined,
+  opts: { peerDepsFrom?: string | string[] } = {},
 ): PeerDependencyCheckResult[] {
   if (!peerDependencies) return [];
   const entries = Object.entries(peerDependencies);
   if (entries.length === 0) return [];
 
-  const pkgPaths = collectCandidatePackageJsons(cwd, mountTo);
-  const loaded = pkgPaths.map((p) => ({
+  const rootAbs = path.resolve(cwd);
+  const loadPkg = (p: string) => ({
     absPath: p,
-    relPath: path.relative(path.resolve(cwd), p).replace(/\\/g, "/") || "package.json",
+    relPath: path.relative(rootAbs, p).replace(/\\/g, "/") || "package.json",
     deps: readPackageDeps(p),
-  }));
-  const nearestRel = loaded[0]?.relPath ?? null;
+  });
+
+  if (opts.peerDepsFrom) {
+    const explicit = collectExplicitPackageJsons(rootAbs, opts.peerDepsFrom).map(loadPkg);
+    const nearestRel = explicit[0]?.relPath ?? null;
+    return entries
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, required]) => {
+        let installed: string | null = null;
+        let foundIn: string | null = nearestRel;
+        for (const pkg of explicit) {
+          if (Object.hasOwn(pkg.deps, name)) {
+            installed = pkg.deps[name];
+            foundIn = pkg.relPath;
+            break;
+          }
+        }
+        const status: PeerDependencyStatus =
+          installed === null ? "missing" : satisfiesVersionRange(installed, required) ? "ok" : "incompatible";
+        return { name, required, installed, status, packageJson: foundIn };
+      });
+  }
+
+  const { ancestors, hasOwnPackageJson } = collectCandidatePackageJsons(cwd, mountTo);
+  const loadedAncestors = ancestors.map(loadPkg);
+  const workspacePkgs = !hasOwnPackageJson
+    ? collectWorkspacePackageJsons(rootAbs, new Set(ancestors)).map(loadPkg)
+    : [];
+  const nearestRel = loadedAncestors[0]?.relPath ?? null;
 
   const results: PeerDependencyCheckResult[] = [];
   for (const [name, required] of entries.sort(([a], [b]) => a.localeCompare(b))) {
     let installed: string | null = null;
     let foundIn: string | null = nearestRel;
-    for (const pkg of loaded) {
+    for (const pkg of loadedAncestors) {
       if (Object.hasOwn(pkg.deps, name)) {
         installed = pkg.deps[name];
         foundIn = pkg.relPath;
         break;
       }
     }
+
+    if (installed === null && workspacePkgs.length > 0) {
+      let firstMatch: { installed: string; relPath: string } | null = null;
+      for (const pkg of workspacePkgs) {
+        if (!Object.hasOwn(pkg.deps, name)) continue;
+        const spec = pkg.deps[name];
+        if (!firstMatch) firstMatch = { installed: spec, relPath: pkg.relPath };
+        if (satisfiesVersionRange(spec, required)) {
+          installed = spec;
+          foundIn = pkg.relPath;
+          break;
+        }
+      }
+      if (installed === null && firstMatch) {
+        installed = firstMatch.installed;
+        foundIn = firstMatch.relPath;
+      }
+    }
+
     let status: PeerDependencyStatus;
     if (installed === null) {
       status = "missing";
