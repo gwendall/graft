@@ -314,9 +314,14 @@ describe("v0.6.0 production hardening regressions", () => {
     assert.ok(actionYml.includes('"PATCH"'), "action.yml must update existing PRs via REST API PATCH");
     assert.ok(actionYml.includes("post-sync-command:"), "action.yml must expose post-sync-command input");
     assert.ok(actionYml.includes("ssh-key:"), "action.yml must expose ssh-key input");
+    assert.ok(actionYml.includes('"$MOUNT_ARG" = "all"'), "action.yml must normalize mount=all / wildcard / CSV to all mounts");
 
     const fanoutYml = fs.readFileSync(path.join(repoRoot, "fanout/action.yml"), "utf8");
     assert.ok(fanoutYml.includes("dispatches"), "fanout/action.yml must dispatch repository_dispatch events");
     assert.ok(fanoutYml.includes("fail-on-error"), "fanout/action.yml must support fault-isolated fail-on-error");
+    assert.ok(
+      fanoutYml.includes('mountList.length === 1 && mountList[0] !== "all" ? mountList[0] : ""'),
+      "fanout/action.yml must not send sentinel 'all' or CSV in client_payload.mount",
+    );
   });
 });

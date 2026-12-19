@@ -261,7 +261,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - uses: gwendall/graft@v0.6.1
+      - uses: gwendall/graft@v0.6.2
         with:
           token: ${{ secrets.GRAFT_SYNC_TOKEN }}
           install-command: pnpm install --frozen-lockfile
