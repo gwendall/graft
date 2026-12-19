@@ -47,7 +47,7 @@ describe("v0.6.0 production hardening regressions", () => {
       const bare = path.join(root, "upstream.git");
       const seed = path.join(root, "seed");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       git(["config", "uploadpack.allowFilter", "true"], bare);
       git(["clone", bare, seed], root);
       git(["config", "user.name", "T"], seed);
@@ -120,7 +120,7 @@ describe("v0.6.0 production hardening regressions", () => {
       const localUp = path.join(root, "local-up");
       const otherClone = path.join(root, "other-clone");
       fs.mkdirSync(bare, { recursive: true });
-      git(["init", "--bare"], bare);
+      git(["init", "--bare", "-b", "main"], bare);
       git(["clone", bare, localUp], root);
       git(["config", "user.name", "T"], localUp);
       git(["config", "user.email", "t@t"], localUp);
