@@ -305,7 +305,10 @@ describe("v0.6.0 production hardening regressions", () => {
   });
 
   it("action.yml uses REST API (never GraphQL gh pr edit) and fanout/action.yml exists", () => {
-    const repoRoot = path.resolve(import.meta.dirname, "../..");
+    let repoRoot = import.meta.dirname;
+    while (!fs.existsSync(path.join(repoRoot, "action.yml")) && path.dirname(repoRoot) !== repoRoot) {
+      repoRoot = path.dirname(repoRoot);
+    }
     const actionYml = fs.readFileSync(path.join(repoRoot, "action.yml"), "utf8");
     assert.ok(!actionYml.includes('"edit"'), "action.yml must not call GraphQL `gh pr edit` (fails without read:org)");
     assert.ok(actionYml.includes('"PATCH"'), "action.yml must update existing PRs via REST API PATCH");
