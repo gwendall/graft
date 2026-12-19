@@ -265,3 +265,32 @@ export function cleanCache({
     skippedActiveLocks,
   };
 }
+
+/**
+ * Opportunistically reclaims provably dead-PID stale lock directories older than `minAgeMs`.
+ * Never touches active locks, PID-less locks, or locks whose owner process is still alive.
+ * Intended for mutating operations (`pull`, `push`, `reconcile`) so dead locks from crashed
+ * processes self-heal without making `inspectCache`/`doctor` mutate disk.
+ */
+export function pruneDeadStaleLocks({ minAgeMs = 60_000 }: { minAgeMs?: number } = {}): string[] {
+  const locksDir = path.join(getCacheRoot(), "locks");
+  if (!fs.existsSync(locksDir)) return [];
+  const removed: string[] = [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(locksDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  for (const entry of entries) {
+    if (!entry.name.endsWith(".lock")) continue;
+    const lockPath = path.join(locksDir, entry.name);
+    const info = inspectLockPath(lockPath);
+    if (info && info.stale && info.pid !== null && !info.alive && info.ageMs >= minAgeMs) {
+      if (reclaimStaleLock(lockPath)) {
+        removed.push(info.name);
+      }
+    }
+  }
+  return removed;
+}

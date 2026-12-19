@@ -9,6 +9,72 @@ import type { CacheLockInfo, GitTreeSnapshot, GraftMountConfig, ResolvedSourceRe
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
+interface RepoSessionMeta {
+  isGit?: boolean;
+  isBare?: boolean;
+  isPromisor?: boolean;
+  headCommit?: string | null;
+  currentBranch?: string | null;
+  refCommits: Map<string, string | null>;
+  ancestors: Map<string, boolean>;
+}
+
+interface GraftSession {
+  fetchedKeys: Set<string>;
+  repoMeta: Map<string, RepoSessionMeta>;
+  treeListings: Map<string, LsTreeEntry[]>;
+}
+
+let activeGraftSession: GraftSession | null = null;
+
+function sessionRepoKey(repoDir: string): string {
+  return path.resolve(repoDir);
+}
+
+function getRepoSessionMeta(repoDir: string): RepoSessionMeta | null {
+  if (!activeGraftSession) return null;
+  const key = sessionRepoKey(repoDir);
+  let meta = activeGraftSession.repoMeta.get(key);
+  if (!meta) {
+    meta = {
+      refCommits: new Map<string, string | null>(),
+      ancestors: new Map<string, boolean>(),
+    };
+    activeGraftSession.repoMeta.set(key, meta);
+  }
+  return meta;
+}
+
+/**
+ * Runs `fn` inside a re-entrant per-invocation session that deduplicates remote fetches
+ * and caches immutable/read-only Git metadata across multi-mount operations (`check`, `doctor`,
+ * `pull`, `reconcile`). Any ref-mutating operation automatically invalidates its repo entry.
+ */
+export function withGraftSession<T>(fn: () => T): T {
+  if (activeGraftSession) {
+    return fn();
+  }
+  activeGraftSession = {
+    fetchedKeys: new Set<string>(),
+    repoMeta: new Map<string, RepoSessionMeta>(),
+    treeListings: new Map<string, LsTreeEntry[]>(),
+  };
+  try {
+    return fn();
+  } finally {
+    activeGraftSession = null;
+  }
+}
+
+/**
+ * Clears cached mutable ref metadata for `repoDir` in the active session (if any).
+ * Immutable content-addressed tree listings (`treeOid`) remain valid.
+ */
+export function invalidateGraftSessionRepo(repoDir: string): void {
+  if (!activeGraftSession || !repoDir) return;
+  activeGraftSession.repoMeta.delete(sessionRepoKey(repoDir));
+}
+
 interface ExecErrorLike {
   stderr?: Buffer | string;
   stdout?: Buffer | string;
@@ -27,6 +93,40 @@ export interface RunGitBufferOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+const READ_ONLY_GIT_SUBCOMMANDS = new Set([
+  "rev-parse",
+  "ls-tree",
+  "cat-file",
+  "merge-base",
+  "status",
+  "config",
+  "remote",
+  "show",
+  "log",
+  "diff",
+  "diff-tree",
+  "check-ignore",
+  "rev-list",
+  "ls-remote",
+  "symbolic-ref",
+  "--version",
+]);
+
+function extractGitSubcommand(args: string[]): string | null {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-c" || a === "-C" || a === "--git-dir" || a === "--work-tree") {
+      i += 1;
+      continue;
+    }
+    if (a === "--literal-pathspecs" || a === "--no-pager" || a === "--bare") {
+      continue;
+    }
+    return a;
+  }
+  return null;
+}
+
 export function runGit(args: string[], cwd: string, opts?: { allowFailure?: false; env?: NodeJS.ProcessEnv }): string;
 export function runGit(args: string[], cwd: string, opts: { allowFailure: true; env?: NodeJS.ProcessEnv }): string | null;
 export function runGit(args: string[], cwd: string, opts: RunGitOptions): string | null;
@@ -35,15 +135,20 @@ export function runGit(
   cwd: string,
   { allowFailure = false, env = undefined }: RunGitOptions = {},
 ): string | null {
+  const subcmd = activeGraftSession ? extractGitSubcommand(args) : null;
+  const mutatesRepo = Boolean(subcmd && !READ_ONLY_GIT_SUBCOMMANDS.has(subcmd));
   try {
-    return execFileSync("git", args, {
+    const out = execFileSync("git", args, {
       cwd,
       encoding: "utf8",
       maxBuffer: GIT_MAX_BUFFER,
       stdio: ["ignore", "pipe", "pipe"],
       env: env ? { ...process.env, ...env } : process.env,
     }).trim();
+    if (mutatesRepo) invalidateGraftSessionRepo(cwd);
+    return out;
   } catch (err) {
+    if (mutatesRepo) invalidateGraftSessionRepo(cwd);
     if (allowFailure) return null;
     const e = err as ExecErrorLike;
     const stderr = e?.stderr ? String(e.stderr).trim() : String(err);
@@ -80,7 +185,11 @@ export function runGitBuffer(
 
 export function isPartialClone(repoDir: string): boolean {
   if (!repoDir || !fs.existsSync(repoDir)) return false;
-  return runGit(["config", "--bool", "remote.origin.promisor"], repoDir, { allowFailure: true }) === "true";
+  const meta = getRepoSessionMeta(repoDir);
+  if (meta && meta.isPromisor !== undefined) return meta.isPromisor;
+  const val = runGit(["config", "--bool", "remote.origin.promisor"], repoDir, { allowFailure: true }) === "true";
+  if (meta) meta.isPromisor = val;
+  return val;
 }
 
 export function getGitVersion(): string | null {
@@ -88,11 +197,19 @@ export function getGitVersion(): string | null {
 }
 
 export function getHeadCommit(repoDir: string): string | null {
-  return runGit(["rev-parse", "HEAD"], repoDir, { allowFailure: true });
+  const meta = getRepoSessionMeta(repoDir);
+  if (meta && meta.headCommit !== undefined) return meta.headCommit;
+  const val = runGit(["rev-parse", "HEAD"], repoDir, { allowFailure: true });
+  if (meta) meta.headCommit = val;
+  return val;
 }
 
 export function getCurrentBranch(repoDir: string): string | null {
-  return runGit(["rev-parse", "--abbrev-ref", "HEAD"], repoDir, { allowFailure: true });
+  const meta = getRepoSessionMeta(repoDir);
+  if (meta && meta.currentBranch !== undefined) return meta.currentBranch;
+  const val = runGit(["rev-parse", "--abbrev-ref", "HEAD"], repoDir, { allowFailure: true });
+  if (meta) meta.currentBranch = val;
+  return val;
 }
 
 export function hasRemote(repoDir: string, remoteName = "origin"): boolean {
@@ -229,16 +346,23 @@ export function fetchRemoteBranchIfExists(repoDir: string, branch: string): stri
 export function resolveRefCommit(repoDir: string, ref: string | null | undefined): string | null {
   if (!ref) return null;
   if (typeof ref !== "string" || ref.startsWith("-")) return null;
-  if (ref.startsWith("refs/")) {
-    return runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true });
+  const meta = getRepoSessionMeta(repoDir);
+  if (meta && meta.refCommits.has(ref)) {
+    return meta.refCommits.get(ref) ?? null;
   }
-  // Consistent branch-before-tag precedence across local checkouts, clones, and fetches
-  return (
-    runGit(["rev-parse", "--verify", `refs/heads/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
-    runGit(["rev-parse", "--verify", `refs/remotes/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
-    runGit(["rev-parse", "--verify", `refs/tags/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
-    runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true })
-  );
+  let resolved: string | null;
+  if (ref.startsWith("refs/") || isCommitSha(ref)) {
+    resolved = runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true });
+  } else {
+    // Consistent branch-before-tag precedence across local checkouts, clones, and fetches
+    resolved =
+      runGit(["rev-parse", "--verify", `refs/heads/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
+      runGit(["rev-parse", "--verify", `refs/remotes/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
+      runGit(["rev-parse", "--verify", `refs/tags/${ref}^{commit}`], repoDir, { allowFailure: true }) ||
+      runGit(["rev-parse", "--verify", `${ref}^{commit}`], repoDir, { allowFailure: true });
+  }
+  if (meta) meta.refCommits.set(ref, resolved);
+  return resolved;
 }
 
 export function isAncestorCommit(
@@ -247,7 +371,14 @@ export function isAncestorCommit(
   descendant: string | null | undefined,
 ): boolean {
   if (!ancestor || !descendant || ancestor === descendant) return false;
-  return runGit(["merge-base", "--is-ancestor", ancestor, descendant], repoDir, { allowFailure: true }) !== null;
+  const meta = getRepoSessionMeta(repoDir);
+  const pairKey = `${ancestor}..${descendant}`;
+  if (meta && meta.ancestors.has(pairKey)) {
+    return meta.ancestors.get(pairKey) ?? false;
+  }
+  const val = runGit(["merge-base", "--is-ancestor", ancestor, descendant], repoDir, { allowFailure: true }) !== null;
+  if (meta) meta.ancestors.set(pairKey, val);
+  return val;
 }
 
 export function getFileAtCommit(
@@ -263,12 +394,21 @@ export function getFileAtCommit(
 }
 
 export function isGitRepo(dir: string | null | undefined): boolean {
-  return Boolean(dir && fs.existsSync(dir) && runGit(["rev-parse", "--git-dir"], dir, { allowFailure: true }));
+  if (!dir || !fs.existsSync(dir)) return false;
+  const meta = getRepoSessionMeta(dir);
+  if (meta && meta.isGit !== undefined) return meta.isGit;
+  const val = Boolean(runGit(["rev-parse", "--git-dir"], dir, { allowFailure: true }));
+  if (meta) meta.isGit = val;
+  return val;
 }
 
 export function isBareGitRepo(dir: string | null | undefined): boolean {
   if (!dir || !fs.existsSync(dir)) return false;
-  return runGit(["rev-parse", "--is-bare-repository"], dir, { allowFailure: true }) === "true";
+  const meta = getRepoSessionMeta(dir);
+  if (meta && meta.isBare !== undefined) return meta.isBare;
+  const val = runGit(["rev-parse", "--is-bare-repository"], dir, { allowFailure: true }) === "true";
+  if (meta) meta.isBare = val;
+  return val;
 }
 
 export function getRepoDirtyFiles(repoDir: string, subPath?: string): string[] {
@@ -705,6 +845,8 @@ function runGitWithStderr(
   cwd: string,
   env?: NodeJS.ProcessEnv,
 ): { ok: boolean; stdout: string; stderr: string } {
+  const subcmd = activeGraftSession ? extractGitSubcommand(args) : null;
+  const mutatesRepo = Boolean(subcmd && !READ_ONLY_GIT_SUBCOMMANDS.has(subcmd));
   try {
     const stdout = execFileSync("git", args, {
       cwd,
@@ -713,8 +855,10 @@ function runGitWithStderr(
       stdio: ["ignore", "pipe", "pipe"],
       env: env ? { ...process.env, ...env } : process.env,
     }).trim();
+    if (mutatesRepo) invalidateGraftSessionRepo(cwd);
     return { ok: true, stdout, stderr: "" };
   } catch (err) {
+    if (mutatesRepo) invalidateGraftSessionRepo(cwd);
     const e = err as ExecErrorLike;
     return { ok: false, stdout: "", stderr: e?.stderr ? String(e.stderr).trim() : String(err) };
   }
@@ -864,6 +1008,7 @@ function cloneRefIntoCache(candidates: string[], ref: string, cacheDir: string):
         }
       }
       fs.renameSync(stageDir, cacheDir);
+      invalidateGraftSessionRepo(cacheDir);
       return;
     } catch (err) {
       lastErr = err;
@@ -886,6 +1031,7 @@ function fetchRefInCache(cacheDir: string, ref: string): void {
     } else {
       runGit(["checkout", "--force", targetRef], cacheDir, { env: gitEnv });
     }
+    invalidateGraftSessionRepo(cacheDir);
   };
 
   if (isCommitSha(ref)) {
@@ -1035,6 +1181,29 @@ export function readGitBlobsBatch(
 
   prefetchMissingBlobs(repoDir, unique);
 
+  // Resolve local byte sizes via a single fast `cat-file --batch-check` when not pre-supplied,
+  // preserving 32 MiB chunk budgeting WITHOUT ever passing `-l` to `ls-tree` (which defeats partial clones!).
+  let effectiveSizes = sizeByOid;
+  if ((!effectiveSizes || effectiveSizes.size === 0) && unique.length > 1) {
+    const checkBuf = runGitBuffer(["cat-file", "--batch-check=%(objectname) %(objectsize)"], repoDir, {
+      input: Buffer.from(`${unique.join("\n")}\n`, "utf8"),
+      allowFailure: true,
+    });
+    if (checkBuf && checkBuf.length > 0) {
+      effectiveSizes = new Map<string, number>();
+      for (const line of checkBuf.toString("utf8").split(/\r?\n/)) {
+        if (!line) continue;
+        const sp = line.indexOf(" ");
+        if (sp === -1) continue;
+        const oid = line.slice(0, sp);
+        const sz = Number(line.slice(sp + 1));
+        if (oid && Number.isFinite(sz) && sz > 0) {
+          effectiveSizes.set(oid, sz);
+        }
+      }
+    }
+  }
+
   // Partition into chunks capped at <=200 OIDs AND <=32 MiB estimated payload so stdout never hits GIT_MAX_BUFFER
   const MAX_CHUNK_ITEMS = 200;
   const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
@@ -1042,7 +1211,7 @@ export function readGitBlobsBatch(
   let current: string[] = [];
   let currentBytes = 0;
   for (const oid of unique) {
-    const est = (sizeByOid?.get(oid) ?? 0) + 128;
+    const est = (effectiveSizes?.get(oid) ?? 0) + 128;
     if (current.length > 0 && (current.length >= MAX_CHUNK_ITEMS || currentBytes + est > MAX_CHUNK_BYTES)) {
       chunks.push(current);
       current = [];
@@ -1125,9 +1294,24 @@ function parseLsTreeEntries(buf: Buffer | null, { withSize = false }: { withSize
   return entries;
 }
 
+function listTreeObjectEntries(repoDir: string, treeish: string): LsTreeEntry[] {
+  const cacheKey = activeGraftSession ? `${sessionRepoKey(repoDir)}:${treeish}` : null;
+  if (cacheKey && activeGraftSession!.treeListings.has(cacheKey)) {
+    return activeGraftSession!.treeListings.get(cacheKey)!;
+  }
+  const raw = runGitBuffer(["ls-tree", "-z", treeish], repoDir, { allowFailure: true });
+  const entries = parseLsTreeEntries(raw);
+  if (cacheKey && activeGraftSession) {
+    activeGraftSession.treeListings.set(cacheKey, entries);
+  }
+  return entries;
+}
+
 /**
  * Validates that no path segment of `subPath` inside Git commit `commit` is a symbolic link (`120000`).
  * Returns the final entry (`{ mode, type, oid, path }`) if `subPath` exists in `commit`, or `null`.
+ * Walks tree objects directly by OID so shared parent directories are cached across mounts and
+ * special characters like `[id]` never collide with Git pathspec glob syntax.
  */
 export function inspectGitTreePath(
   repoDir: string,
@@ -1141,20 +1325,25 @@ export function inspectGitTreePath(
     return treeOid ? { mode: "040000", type: "tree", oid: treeOid, size: 0, path: "." } : null;
   }
   const segs = clean.split("/").filter(Boolean);
+  let currentTree = commit;
   let prefix = "";
   let lastEntry: LsTreeEntry | null = null;
-  for (const seg of segs) {
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
     prefix = prefix ? `${prefix}/${seg}` : seg;
-    const raw = runGitBuffer(["ls-tree", "-z", commit, "--", prefix], repoDir, { allowFailure: true });
-    const entries = parseLsTreeEntries(raw);
-    const hit = entries.find((e) => e.path === prefix) || null;
+    const entries = listTreeObjectEntries(repoDir, currentTree);
+    const hit = entries.find((e) => e.path === seg) || null;
     if (!hit) return null;
     if (hit.mode === "120000") {
       throw new Error(
         `Unsafe ${label}: "${prefix}" is a symbolic link. Symlinks inside grafted paths are not allowed.`,
       );
     }
-    lastEntry = hit;
+    lastEntry = { ...hit, path: prefix };
+    if (i < segs.length - 1) {
+      if (hit.type !== "tree") return null;
+      currentTree = hit.oid;
+    }
   }
   return lastEntry;
 }
@@ -1210,14 +1399,15 @@ export function readGitTreeSnapshot(
     };
   }
 
+  // Never pass `-l` (`--long`) to `ls-tree`: on `--filter=blob:none` partial clones, `-l` forces Git
+  // to make one lazy promisor network fetch per missing blob just to read file sizes!
   const lsArgs =
-    cleanFrom === "." ? ["ls-tree", "-r", "-l", "-z", commit] : ["ls-tree", "-r", "-l", "-z", commit, "--", cleanFrom];
+    cleanFrom === "." ? ["ls-tree", "-r", "-z", commit] : ["--literal-pathspecs", "ls-tree", "-r", "-z", commit, "--", cleanFrom];
   const rawTree = runGitBuffer(lsArgs, repoDir, { allowFailure: false });
-  const entries = parseLsTreeEntries(rawTree, { withSize: true });
+  const entries = parseLsTreeEntries(rawTree, { withSize: false });
   const stripPrefix = cleanFrom === "." ? "" : `${cleanFrom}/`;
 
-  const allEntries = new Map<string, { oid: string; mode: number; size: number }>(); // rel -> { oid, mode, size }
-  const sizeByOid = new Map<string, number>();
+  const allEntries = new Map<string, { oid: string; mode: number }>(); // rel -> { oid, mode }
   const lowerIndex = new Map<string, string[]>(); // rel.toLowerCase() -> string[]
   const filteredFiles: string[] = [];
 
@@ -1237,8 +1427,7 @@ export function readGitTreeSnapshot(
     if (segments.some((s) => s.toLowerCase() === ".git" || s === "node_modules")) continue;
 
     const mode = entry.mode === "100755" ? 0o100755 : 0o100644;
-    allEntries.set(rel, { oid: entry.oid, mode, size: entry.size });
-    sizeByOid.set(entry.oid, entry.size);
+    allEntries.set(rel, { oid: entry.oid, mode });
     const lower = rel.toLowerCase();
     const bucket = lowerIndex.get(lower);
     if (bucket) bucket.push(rel);
@@ -1261,7 +1450,7 @@ export function readGitTreeSnapshot(
       }
     }
     if (neededOids.length === 0) return;
-    const loaded = readGitBlobsBatch(repoDir, neededOids, sizeByOid);
+    const loaded = readGitBlobsBatch(repoDir, neededOids, null);
     for (const [oid, buf] of loaded.entries()) {
       blobCache.set(oid, buf);
     }
@@ -1273,6 +1462,7 @@ export function readGitTreeSnapshot(
 
   return {
     commit,
+    treeOid: pathEntry.oid,
     exists: true,
     isGitTree: true,
     files: filteredFiles,
@@ -1286,6 +1476,9 @@ export function readGitTreeSnapshot(
         prefetch([rel]);
       }
       return blobCache.get(meta.oid)!;
+    },
+    getBlobOid(rel: string): string | null {
+      return allEntries.get(rel)?.oid ?? null;
     },
     getMode(rel: string): number {
       return allEntries.get(rel)?.mode ?? 0o100644;
@@ -1377,7 +1570,11 @@ export function withTempWorktree<T>(
         });
       }
     }
-    return fn(wtDir);
+    try {
+      return fn(wtDir);
+    } finally {
+      invalidateGraftSessionRepo(repoDir);
+    }
   } finally {
     runGit(["worktree", "remove", "--force", wtDir], repoDir, { allowFailure: true });
     try {
@@ -1415,7 +1612,11 @@ export function fetchLinkedCheckoutRef(repoDir: string, ref: string): boolean {
     // ignore realpath failures
   }
   const lockKey = `local-${createHash("sha1").update(realDir).digest("hex").slice(0, 12)}`;
-  return withCacheLock(lockKey, () => {
+  const sessionFetchKey = `local:${realDir}#${ref}`;
+  if (activeGraftSession?.fetchedKeys.has(sessionFetchKey)) {
+    return true;
+  }
+  const fetched = withCacheLock(lockKey, () => {
     const gitEnv = { GIT_TERMINAL_PROMPT: "0" };
     if (isCommitSha(ref)) {
       return runGit(["fetch", "--depth", "1", "origin", "--", ref], repoDir, { allowFailure: true, env: gitEnv }) !== null;
@@ -1437,6 +1638,11 @@ export function fetchLinkedCheckoutRef(repoDir: string, ref: string): boolean {
     }
     return false;
   });
+  invalidateGraftSessionRepo(repoDir);
+  if (activeGraftSession) {
+    activeGraftSession.fetchedKeys.add(sessionFetchKey);
+  }
+  return fetched;
 }
 
 /**
@@ -1502,60 +1708,67 @@ export function resolveSourceRepo(
   const ref = mount.ref || "main";
   const key = createHash("sha1").update(`${normalizeRepoKey(repoSpec)}#${ref}`).digest("hex").slice(0, 12);
   const cacheDir = path.join(getCacheRoot(), "repos", key);
+  const sessionFetchKey = `remote:${key}`;
+  const alreadyFetchedInSession = Boolean(activeGraftSession?.fetchedKeys.has(sessionFetchKey));
 
-  withCacheLock(`repo-${key}`, () => {
-    const present = isCacheRepoPresent(cacheDir);
-    if (!present) {
-      if (!allowClone) {
-        throw new Error(
-          `Upstream "${repoSpec}" at ref "${ref}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to fetch it, or link a local checkout with \`graft link ${repoSpec || mountName} <path>\`.`,
-        );
-      }
-      cloneRefIntoCache(candidates, ref, cacheDir);
-    } else if (fetchRemote) {
-      const isLegacyWorkingTree = fs.existsSync(path.join(cacheDir, ".git"));
-      if (isLegacyWorkingTree) {
-        // Atomically upgrade legacy full-working-tree cache to lightweight bare blobless cache
-        const upgradeDir = `${cacheDir}.upgrade-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
-        const backupDir = `${cacheDir}.old-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
-        let fellBackToInPlaceFetch = false;
-        try {
-          cloneRefIntoCache(candidates, ref, upgradeDir);
-          try {
-            fs.renameSync(cacheDir, backupDir);
-          } catch (renameErr) {
-            const code = (renameErr as NodeJS.ErrnoException)?.code;
-            if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-              // On Windows when AV/Explorer holds a handle in the legacy working tree, keep operating cleanly
-              try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
-              fetchRefInCache(cacheDir, ref);
-              fellBackToInPlaceFetch = true;
-            } else {
-              throw renameErr;
-            }
-          }
-          if (!fellBackToInPlaceFetch) {
-            try {
-              fs.renameSync(upgradeDir, cacheDir);
-            } catch (swapErr) {
-              try { fs.renameSync(backupDir, cacheDir); } catch { /* ignore */ }
-              throw swapErr;
-            }
-            try {
-              fs.rmSync(backupDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-            } catch {
-              // Upgrade already succeeded; leave locked backup dir for `graft cache clean`
-            }
-          }
-        } catch (err) {
-          try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
-          throw err;
+  if (!alreadyFetchedInSession || !isCacheRepoPresent(cacheDir)) {
+    withCacheLock(`repo-${key}`, () => {
+      const present = isCacheRepoPresent(cacheDir);
+      if (!present) {
+        if (!allowClone) {
+          throw new Error(
+            `Upstream "${repoSpec}" at ref "${ref}" is not cached locally yet. Pass --fetch (or run \`graft pull\`) to fetch it, or link a local checkout with \`graft link ${repoSpec || mountName} <path>\`.`,
+          );
         }
-      } else {
-        fetchRefInCache(cacheDir, ref);
+        cloneRefIntoCache(candidates, ref, cacheDir);
+        if (activeGraftSession) activeGraftSession.fetchedKeys.add(sessionFetchKey);
+      } else if (fetchRemote && !activeGraftSession?.fetchedKeys.has(sessionFetchKey)) {
+        const isLegacyWorkingTree = fs.existsSync(path.join(cacheDir, ".git"));
+        if (isLegacyWorkingTree) {
+          // Atomically upgrade legacy full-working-tree cache to lightweight bare blobless cache
+          const upgradeDir = `${cacheDir}.upgrade-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+          const backupDir = `${cacheDir}.old-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
+          let fellBackToInPlaceFetch = false;
+          try {
+            cloneRefIntoCache(candidates, ref, upgradeDir);
+            try {
+              fs.renameSync(cacheDir, backupDir);
+            } catch (renameErr) {
+              const code = (renameErr as NodeJS.ErrnoException)?.code;
+              if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+                // On Windows when AV/Explorer holds a handle in the legacy working tree, keep operating cleanly
+                try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
+                fetchRefInCache(cacheDir, ref);
+                fellBackToInPlaceFetch = true;
+              } else {
+                throw renameErr;
+              }
+            }
+            if (!fellBackToInPlaceFetch) {
+              try {
+                fs.renameSync(upgradeDir, cacheDir);
+              } catch (swapErr) {
+                try { fs.renameSync(backupDir, cacheDir); } catch { /* ignore */ }
+                throw swapErr;
+              }
+              try {
+                fs.rmSync(backupDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+              } catch {
+                // Upgrade already succeeded; leave locked backup dir for `graft cache clean`
+              }
+              invalidateGraftSessionRepo(cacheDir);
+            }
+          } catch (err) {
+            try { fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
+            throw err;
+          }
+        } else {
+          fetchRefInCache(cacheDir, ref);
+        }
+        if (activeGraftSession) activeGraftSession.fetchedKeys.add(sessionFetchKey);
       }
-    }
-  });
+    });
+  }
 
   return { dir: cacheDir, isLocalCheckout: false, resolvedVia: "remote-cache" };
 }

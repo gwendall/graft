@@ -31,7 +31,7 @@ export {
   hasConflictMarkers,
   commentStyleForFile,
 } from "./provenance.js";
-export { inspectCache, cleanCache, formatBytes } from "./cache.js";
+export { inspectCache, cleanCache, pruneDeadStaleLocks, formatBytes } from "./cache.js";
 export { walkFilteredFiles, matchesPatterns, globToRegExp } from "./files.js";
 export {
   threeWayMerge,
@@ -40,6 +40,7 @@ export {
   formatPrUrl,
   detectDefaultBranch,
   withCacheLock,
+  withGraftSession,
   withTempWorktree,
   readGitTreeSnapshot,
   isPartialClone,

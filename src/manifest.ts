@@ -125,6 +125,23 @@ export function readManifest(cwd: string): GraftManifest {
     if (m.mode !== undefined && m.mode !== "both" && m.mode !== "pull") {
       throw new Error(`Invalid "mode" "${String(m.mode)}" in mount "${mName}" of ${fp}: expected "both" or "pull".`);
     }
+    if (m.peerDepsFrom !== undefined) {
+      const validStr = (v: unknown): boolean =>
+        typeof v === "string" &&
+        v.trim().length > 0 &&
+        !v.includes("\0") &&
+        !path.isAbsolute(v) &&
+        !/^[a-zA-Z]:[\\/]/.test(v) &&
+        !v.split(/[\\/]/).includes("..");
+      const ok =
+        validStr(m.peerDepsFrom) ||
+        (Array.isArray(m.peerDepsFrom) && m.peerDepsFrom.length > 0 && m.peerDepsFrom.every(validStr));
+      if (!ok) {
+        throw new Error(
+          `Invalid "peerDepsFrom" in mount "${mName}" of ${fp}: expected a safe relative path or non-empty array of relative paths.`,
+        );
+      }
+    }
     if (m.files !== undefined && (!m.files || typeof m.files !== "object" || Array.isArray(m.files))) {
       throw new Error(`Invalid "files" in mount "${mName}" of ${fp}: expected an object mapping relative paths to hashes.`);
     }
@@ -240,6 +257,7 @@ export function writeManifest(cwd: string, manifest: GraftManifest): void {
       ...(m.include ? { include: m.include } : {}),
       ...(m.exclude ? { exclude: m.exclude } : {}),
       ...(m.forked && m.forked.length > 0 ? { forked: m.forked } : {}),
+      ...(m.peerDepsFrom ? { peerDepsFrom: m.peerDepsFrom } : {}),
       header: m.header !== false,
       ...(m.commit ? { commit: m.commit } : {}),
       ...(hasSortedFileCommits ? { fileCommits: sortedFileCommits } : {}),

@@ -129,10 +129,15 @@ export function diffExportedSymbols(
   return { added, removed };
 }
 
+function quoteShellArg(arg: string): string {
+  if (/^[a-zA-Z0-9@._/:^+~=-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
 function formatPeerDepInstallHint(issues: PeerDependencyCheckResult[]): string | null {
   const missingOrBad = issues.filter((d) => d.status !== "ok");
   if (missingOrBad.length === 0) return null;
-  const specs = missingOrBad.map((d) => `${d.name}@${d.required}`).join(" ");
+  const specs = missingOrBad.map((d) => quoteShellArg(`${d.name}@${d.required}`)).join(" ");
   return `pnpm add ${specs}`;
 }
 

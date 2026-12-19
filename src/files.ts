@@ -299,6 +299,13 @@ export function matchesPatterns(relPath: string, include?: string[], exclude?: s
   const norm = relPath.replace(/\\/g, "/");
   const exc = [...DEFAULT_EXCLUDES, ...(exclude ?? [])];
   for (const p of exc) {
+    const cleaned = p.replace(/\\/g, "/").replace(/^\.\//, "");
+    // Trailing-slash excludes (e.g. "Tests/" or "UI/") match everything inside that directory
+    if (cleaned.endsWith("/") && cleaned.length > 1) {
+      const dirPattern = `${cleaned.replace(/\/+$/, "")}/**`;
+      if (globToRegExp(dirPattern).test(norm)) return false;
+      continue;
+    }
     if (globToRegExp(p).test(norm)) return false;
   }
   const inc = include && include.length > 0 ? include : ["**/*"];

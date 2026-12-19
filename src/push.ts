@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pruneDeadStaleLocks } from "./cache.js";
 import {
   assertNoSymlinkSegments,
   assertSafeSubpath,
@@ -30,6 +31,7 @@ import {
   getSourceCacheLockKey,
   hasRemote,
   inspectGitTreePath,
+  invalidateGraftSessionRepo,
   isAncestorCommit,
   isBareGitRepo,
   isGitRepo,
@@ -40,6 +42,7 @@ import {
   resolveSourceRepo,
   runGit,
   withCacheLocks,
+  withGraftSession,
   withRepoLock,
   withTempWorktree,
 } from "./git.js";
@@ -481,7 +484,9 @@ export function pushMount(
     assertValidBranchName(branch);
   }
 
-  return withRepoLock(cwd, () => {
+  return withGraftSession(() => {
+    if (!dryRun) pruneDeadStaleLocks();
+    return withRepoLock(cwd, () => {
     const manifest = readManifest(cwd);
     const names = resolveMountNames(manifest, mountName);
     const cacheLockKeys = names.map((n) => getSourceCacheLockKey(cwd, manifest.mounts[n], { mountName: n, localOverride }));
@@ -1185,6 +1190,10 @@ export function pushMount(
           writeManifest(cwd, manifest);
         }
 
+        if (didCommit || remotePushed) {
+          invalidateGraftSessionRepo(srcRepoDir);
+        }
+
         results.push({
           name,
           pushed: modified.map((x) => x.rel),
@@ -1204,5 +1213,6 @@ export function pushMount(
 
       return results;
     });
+  });
   });
 }

@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { pruneDeadStaleLocks } from "./cache.js";
 import { formatReconcilePrMarkdown } from "./changelog.js";
 import { checkMounts, pullMount, pushMount } from "./engine.js";
 import { PROTECTED_BRANCH_NAMES } from "./files.js";
-import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo } from "./git.js";
+import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo, withGraftSession } from "./git.js";
 import { readManifest } from "./manifest.js";
 import type {
   CheckMountReport,
@@ -145,7 +146,9 @@ export function reconcileMounts(
     throw new Error(`Invalid reconcile mode "${mode}". Expected one of: both, pull, push.`);
   }
 
-  const manifest = readManifest(cwd);
+  return withGraftSession(() => {
+    if (!dryRun) pruneDeadStaleLocks();
+    const manifest = readManifest(cwd);
   const initialReports = checkMounts(cwd, {
     mountName,
     fetchRemote,
@@ -704,4 +707,5 @@ export function reconcileMounts(
   report.prTitle = prMeta.title;
   report.prBody = prMeta.body;
   return report;
+  });
 }

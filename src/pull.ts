@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pruneDeadStaleLocks } from "./cache.js";
 import { diffExportedSymbols, getUpstreamChangelog } from "./changelog.js";
 import {
   assertNoSymlinkSegments,
@@ -29,6 +30,7 @@ import {
   resolveSourceRepo,
   threeWayMerge,
   withCacheLocks,
+  withGraftSession,
   withRepoLock,
 } from "./git.js";
 import {
@@ -257,7 +259,10 @@ export function pullMount(
   mountNameOrOpts: string | PullMountOptions | null = null,
   maybeOpts: PullMountOptions = {},
 ): PullMountResult[] {
-  return withRepoLock(cwd, () => pullMountInternal(cwd, mountNameOrOpts, maybeOpts));
+  return withGraftSession(() => {
+    pruneDeadStaleLocks();
+    return withRepoLock(cwd, () => pullMountInternal(cwd, mountNameOrOpts, maybeOpts));
+  });
 }
 
 function pullMountInternal(
@@ -903,7 +908,9 @@ function pullMountInternal(
             delete mount.fileCommits;
           }
           mount.files = nextFiles;
-          const peerDependencies = checkPeerDependencies(cwd, mount.to, sourceManifest?.peerDependencies);
+          const peerDependencies = checkPeerDependencies(cwd, mount.to, sourceManifest?.peerDependencies, {
+            peerDepsFrom: mount.peerDepsFrom,
+          });
           const changelog =
             prevCommit && prevCommit !== upstreamCommit
               ? getUpstreamChangelog(srcRepoDir, prevCommit, upstreamCommit, mount.from)
