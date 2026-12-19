@@ -7,7 +7,7 @@
 - Repository: https://github.com/gwendall/graft
 - Package name: `graft-sync` (CLI binary: `graft` / `graft-sync`)
 - Runtime requirements: Node.js >= 20 (or Bun) and Git. Zero runtime npm dependencies.
-- Version: `0.6.1`
+- Version: `0.6.2`
 
 ## How to Run `graft`
 
@@ -64,7 +64,7 @@ When a user asks you to integrate `graft` into their project:
 6. **Optional next steps to offer the user**:
    - Run `graft watch` during local development for <50ms live mirroring (use `--poll` inside Docker/WSL2/NFS).
    - Add `graft check` to CI to detect unintended drift.
-   - Add the reusable GitHub Action (`uses: gwendall/graft@v0.6.1`) and upstream fan-out action (`uses: gwendall/graft/fanout@v0.6.1`) for fast zero-install noop pre-checks, strict mount-only PR staging, upstream changelogs, public export diffs, and monorepo-aware `peerDependencies` / `nativeRebuild` alerts from optional upstream `graft.source.json`.
+   - Add the reusable GitHub Action (`uses: gwendall/graft@v0.6.2`) and upstream fan-out action (`uses: gwendall/graft/fanout@v0.6.2`) for fast zero-install noop pre-checks, strict mount-only PR staging, upstream changelogs, public export diffs, and monorepo-aware `peerDependencies` / `nativeRebuild` alerts from optional upstream `graft.source.json`.
    - Copy the short agent instructions from `AGENTS.md` into the consumer repo's `AGENTS.md` / `CLAUDE.md` so future agent sessions handle `@graft-source` files properly.
 
 ## Core Commands

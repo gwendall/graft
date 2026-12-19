@@ -156,7 +156,12 @@ runs:
             const summaryRows = [];
 
             for (const [repo, mountsSet] of repoMounts.entries()) {
-              const mountCsv = [...mountsSet].join(",");
+              const mountList = [...mountsSet];
+              const mountCsv = mountList.join(",");
+              // Only send a single concrete mount name in client_payload.mount so
+              // consumers using `client_payload.mount || default` never receive
+              // the sentinel "all" or a comma-separated list.
+              const payloadMount = mountList.length === 1 && mountList[0] !== "all" ? mountList[0] : "";
               console.log(`Dispatching ${eventType} -> ${repo} (sha=${upstreamSha}, mount=${mountCsv})`);
               try {
                 const res = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
@@ -172,7 +177,8 @@ runs:
                     client_payload: {
                       upstream: upstreamRepo,
                       sha: upstreamSha,
-                      mount: mountCsv,
+                      mount: payloadMount,
+                      mounts: mountList,
                     },
                   }),
                 });

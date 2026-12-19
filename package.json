@@ -1,6 +1,6 @@
 {
   "name": "graft-sync",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Network-first source-synced vendoring across Git repos (HTTPS/SSH, zero local clone needed). Real Git 3-way merge, worktree-isolated PR pushes, intentional forks, optional <50ms local watch, and AI-agent provenance.",
   "author": "gwendall",
   "license": "MIT",
@@ -38,7 +38,7 @@
     "prepare": "npm run build",
     "prepack": "npm run build",
     "test": "npm run build && npm run build:test && node --test dist-test/test/*.test.js",
-    "test:fast": "npm run build && npm run build:test && node --test dist-test/test/graft.test.js dist-test/test/cli.test.js dist-test/test/chaos.test.js dist-test/test/reconcile.test.js dist-test/test/source-manifest-and-pr.test.js dist-test/test/scenarios.test.js dist-test/test/audit-v041.test.js dist-test/test/dogfooding-hardening.test.js dist-test/test/forges-simulation.test.js",
+    "test:fast": "npm run build && npm run build:test && node --test dist-test/test/graft.test.js dist-test/test/cli.test.js dist-test/test/chaos.test.js dist-test/test/reconcile.test.js dist-test/test/source-manifest-and-pr.test.js dist-test/test/scenarios.test.js dist-test/test/audit-v041.test.js dist-test/test/dogfooding-hardening.test.js dist-test/test/forges-simulation.test.js dist-test/test/v060-prod-hardening.test.js",
     "eval:stress": "npm run build && npm run build:test && node dist-test/test/stress.eval.js",
     "test:all": "npm test && node dist-test/test/stress.eval.js"
   },

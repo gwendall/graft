@@ -138,9 +138,14 @@ runs:
         GRAFT_GIT_PROTOCOL: ${{ steps.git_auth.outputs.git_protocol }}
         INPUT_MOUNT: ${{ inputs.mount }}
       run: |
+        MOUNT_ARG="$(printf '%s' "${INPUT_MOUNT:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        if [ "$MOUNT_ARG" = "all" ] || [ "$MOUNT_ARG" = "*" ] || [[ "$MOUNT_ARG" == *,* ]]; then
+          echo "Normalizing mount input '$MOUNT_ARG' -> all mounts."
+          MOUNT_ARG=""
+        fi
         CHECK_ARGS=("check")
-        if [ -n "$INPUT_MOUNT" ]; then
-          CHECK_ARGS+=("$INPUT_MOUNT")
+        if [ -n "$MOUNT_ARG" ]; then
+          CHECK_ARGS+=("$MOUNT_ARG")
         fi
         CHECK_ARGS+=("--fetch" "--json")
         set +e
@@ -195,9 +200,13 @@ runs:
         INPUT_ALLOW_DELETES: ${{ inputs.allow-deletes }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
       run: |
+        MOUNT_ARG="$(printf '%s' "${INPUT_MOUNT:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        if [ "$MOUNT_ARG" = "all" ] || [ "$MOUNT_ARG" = "*" ] || [[ "$MOUNT_ARG" == *,* ]]; then
+          MOUNT_ARG=""
+        fi
         ARGS=("reconcile")
-        if [ -n "$INPUT_MOUNT" ]; then
-          ARGS+=("$INPUT_MOUNT")
+        if [ -n "$MOUNT_ARG" ]; then
+          ARGS+=("$MOUNT_ARG")
         fi
         ARGS+=("--mode" "$INPUT_MODE" "--branch-prefix" "$INPUT_BRANCH_PREFIX" "--remote" "--pr-body" "$RUNNER_TEMP/graft-pr-body.md" "--json")
         if [ -n "$INPUT_VERIFY" ]; then
