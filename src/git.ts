@@ -1161,7 +1161,29 @@ export function prefetchMissingBlobs(repoDir: string, oids: string[]): void {
   const CHUNK = 200;
   for (let i = 0; i < missing.length; i += CHUNK) {
     const chunk = missing.slice(i, i + CHUNK);
-    runGit(["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...chunk], repoDir, { env: gitEnv });
+    // Match Git's exact promisor-remote batch fetch invocation: `--filter=blob:none` +
+    // `fetch.negotiationAlgorithm=noop` + `--stdin` allows fetching raw blob OIDs in a single
+    // round-trip on GitHub/GitLab/Smart-HTTP v2 (plain `git fetch origin <blob-oid>` fails with
+    // `fatal: bad revision` on real servers!).
+    runGitBuffer(
+      [
+        "-c",
+        "fetch.negotiationAlgorithm=noop",
+        "fetch",
+        "origin",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--recurse-submodules=no",
+        "--filter=blob:none",
+        "--stdin",
+      ],
+      repoDir,
+      {
+        input: Buffer.from(`${chunk.join("\n")}\n`, "utf8"),
+        allowFailure: false,
+        env: gitEnv,
+      },
+    );
   }
 }
 
