@@ -315,6 +315,10 @@ describe("v0.6.0 production hardening regressions", () => {
     assert.ok(actionYml.includes("post-sync-command:"), "action.yml must expose post-sync-command input");
     assert.ok(actionYml.includes("ssh-key:"), "action.yml must expose ssh-key input");
     assert.ok(actionYml.includes('"$MOUNT_ARG" = "all"'), "action.yml must normalize mount=all / wildcard / CSV to all mounts");
+    assert.ok(actionYml.includes("group-upstream-prs:"), "action.yml must expose group-upstream-prs input");
+    assert.ok(actionYml.includes("groupedPushes"), "action.yml must group upstream PRs by (repo, branch)");
+    assert.ok(actionYml.includes("pulls/${prNum}/merge"), "action.yml must support REST merge fallback when auto-merge is disabled");
+    assert.ok(actionYml.includes("canSkipViaOpenPr"), "action.yml must skip redundant install/verify when open PR matches upstream HEAD");
 
     const fanoutYml = fs.readFileSync(path.join(repoRoot, "fanout/action.yml"), "utf8");
     assert.ok(fanoutYml.includes("dispatches"), "fanout/action.yml must dispatch repository_dispatch events");
@@ -323,5 +327,130 @@ describe("v0.6.0 production hardening regressions", () => {
       fanoutYml.includes('mountList.length === 1 && mountList[0] !== "all" ? mountList[0] : ""'),
       "fanout/action.yml must not send sentinel 'all' or CSV in client_payload.mount",
     );
+  });
+
+  it("reconcileMounts groups multi-mount pushes targeting the same (repo, ref) onto one atomic upstream branch", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "graft-v070-grouped-push-"));
+    const prevCache = process.env.GRAFT_CACHE_DIR;
+    const prevLinks = process.env.GRAFT_LINKS_FILE;
+    const prevAllowFile = process.env.GRAFT_ALLOW_FILE_REMOTE;
+    process.env.GRAFT_CACHE_DIR = path.join(root, "cache");
+    process.env.GRAFT_LINKS_FILE = path.join(root, "links.json");
+    process.env.GRAFT_ALLOW_FILE_REMOTE = "1";
+    try {
+      const bare = path.join(root, "monorepo.git");
+      const seed = path.join(root, "seed");
+      const consumer = path.join(root, "consumer");
+      fs.mkdirSync(bare, { recursive: true });
+      fs.mkdirSync(seed, { recursive: true });
+      fs.mkdirSync(consumer, { recursive: true });
+
+      git(["init", "--bare", "-b", "main"], bare);
+      git(["init", "-b", "main"], seed);
+      git(["config", "user.email", "t@t.dev"], seed);
+      git(["config", "user.name", "Test"], seed);
+      writeFile(path.join(seed, "shared/core/index.ts"), "export const CORE = 1;\n");
+      writeFile(path.join(seed, "shared/web/index.ts"), "export const WEB = 1;\n");
+      writeFile(path.join(seed, "shared/native/index.ts"), "export const NATIVE = 1;\n");
+      git(["add", "."], seed);
+      git(["commit", "-m", "init"], seed);
+      git(["remote", "add", "origin", bare], seed);
+      git(["push", "-u", "origin", "main"], seed);
+
+      git(["init", "-b", "main"], consumer);
+      git(["config", "user.email", "t@t.dev"], consumer);
+      git(["config", "user.name", "Test"], consumer);
+      const repoUrl = pathToFileURL(bare).href;
+      addMount(consumer, { name: "core", repo: repoUrl, from: "shared/core", to: "vendor/core", ref: "main" });
+      addMount(consumer, { name: "web", repo: repoUrl, from: "shared/web", to: "vendor/web", ref: "main" });
+      addMount(consumer, { name: "native", repo: repoUrl, from: "shared/native", to: "vendor/native", ref: "main" });
+
+      // Edit 2 of 3 mounts locally -> should group onto ONE branch `graft/reconcile/app/monorepo`
+      writeFile(path.join(consumer, "vendor/core/index.ts"), "export const CORE = 2;\nexport const HEIC = true;\n");
+      writeFile(path.join(consumer, "vendor/web/index.ts"), "export const WEB = 2;\nexport const USE_HEIC = true;\n");
+
+      // Dry-run previews the exact grouped branch
+      const plan = reconcileMounts(consumer, {
+        mode: "both",
+        branchPrefix: "graft/reconcile/app",
+        remote: true,
+        dryRun: true,
+      });
+      const planCore = plan.mounts.find((m) => m.name === "core");
+      const planWeb = plan.mounts.find((m) => m.name === "web");
+      assert.ok(planCore?.reason?.includes("graft/reconcile/app/monorepo"), `unexpected dryRun reason: ${planCore?.reason}`);
+      assert.ok(planWeb?.reason?.includes("graft/reconcile/app/monorepo"), `unexpected dryRun reason: ${planWeb?.reason}`);
+
+      // Run 1: pushes BOTH mounts onto ONE shared branch in a single remote push
+      const run1 = reconcileMounts(consumer, {
+        mode: "both",
+        branchPrefix: "graft/reconcile/app",
+        remote: true,
+      });
+      assert.equal(run1.ok, true);
+      assert.equal(run1.pushedUpstream, true);
+      const r1Core = run1.mounts.find((m) => m.name === "core");
+      const r1Web = run1.mounts.find((m) => m.name === "web");
+      const r1Native = run1.mounts.find((m) => m.name === "native");
+      assert.equal(r1Core?.action, "pushed");
+      assert.equal(r1Web?.action, "pushed");
+      assert.equal(r1Native?.action, "noop");
+      assert.equal(r1Core?.push?.branch, "graft/reconcile/app/monorepo");
+      assert.equal(r1Web?.push?.branch, "graft/reconcile/app/monorepo");
+      assert.equal(r1Core?.push?.remotePushed, true);
+      assert.equal(r1Web?.push?.remotePushed, true);
+
+      // Verify ONLY ONE branch exists on bare remote (aside from main) and contains BOTH files atomically!
+      const branches = git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], bare).split(/\r?\n/).sort();
+      assert.deepEqual(branches, ["graft/reconcile/app/monorepo", "main"]);
+      assert.match(git(["show", "graft/reconcile/app/monorepo:shared/core/index.ts"], bare), /HEIC = true/);
+      assert.match(git(["show", "graft/reconcile/app/monorepo:shared/web/index.ts"], bare), /USE_HEIC = true/);
+
+      // Run 2 (idempotent): same edits still unmerged -> remoteUpToDate=true, remotePushed=false!
+      const run2 = reconcileMounts(consumer, {
+        mode: "both",
+        branchPrefix: "graft/reconcile/app",
+        remote: true,
+      });
+      assert.equal(run2.ok, true);
+      assert.equal(run2.pushedUpstream, true);
+      const r2Core = run2.mounts.find((m) => m.name === "core");
+      const r2Web = run2.mounts.find((m) => m.name === "web");
+      assert.equal(r2Core?.push?.remotePushed, false);
+      assert.equal(r2Core?.push?.remoteUpToDate, true);
+      assert.equal(r2Web?.push?.remotePushed, false);
+      assert.equal(r2Web?.push?.remoteUpToDate, true);
+
+      // Run 3: edit web further -> updates the same grouped branch cleanly!
+      writeFile(path.join(consumer, "vendor/web/index.ts"), "export const WEB = 3;\nexport const USE_HEIC = true;\n");
+      const run3 = reconcileMounts(consumer, {
+        mode: "both",
+        branchPrefix: "graft/reconcile/app",
+        remote: true,
+      });
+      assert.equal(run3.ok, true);
+      assert.equal(run3.mounts.find((m) => m.name === "web")?.push?.remotePushed, true);
+      assert.match(git(["show", "graft/reconcile/app/monorepo:shared/web/index.ts"], bare), /WEB = 3/);
+      assert.match(git(["show", "graft/reconcile/app/monorepo:shared/core/index.ts"], bare), /HEIC = true/);
+
+      // Opt-out (`groupByRepo: false`) pushes separate per-mount branches as before
+      const separate = reconcileMounts(consumer, {
+        mode: "both",
+        branchPrefix: "graft/sep",
+        remote: true,
+        groupByRepo: false,
+      });
+      assert.equal(separate.ok, true);
+      assert.equal(separate.mounts.find((m) => m.name === "core")?.push?.branch, "graft/sep/core");
+      assert.equal(separate.mounts.find((m) => m.name === "web")?.push?.branch, "graft/sep/web");
+    } finally {
+      if (prevCache === undefined) delete process.env.GRAFT_CACHE_DIR;
+      else process.env.GRAFT_CACHE_DIR = prevCache;
+      if (prevLinks === undefined) delete process.env.GRAFT_LINKS_FILE;
+      else process.env.GRAFT_LINKS_FILE = prevLinks;
+      if (prevAllowFile === undefined) delete process.env.GRAFT_ALLOW_FILE_REMOTE;
+      else process.env.GRAFT_ALLOW_FILE_REMOTE = prevAllowFile;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

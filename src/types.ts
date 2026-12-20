@@ -95,8 +95,10 @@ export interface PullMountResult {
 
 export interface PushMountOptions {
   mountName?: string | null;
+  mountNames?: string[] | null;
   branch?: string | null;
   commitMessage?: string | null;
+  commitMessages?: Record<string, string> | null;
   dryRun?: boolean;
   remote?: boolean;
   forcePush?: boolean;
@@ -136,6 +138,8 @@ export interface ReconcileOptions {
   force?: boolean;
   verify?: string | null;
   localOverride?: string | null;
+  /** Group multi-mount upstream pushes targeting the same (repo, ref) onto one atomic PR branch (default: true). */
+  groupByRepo?: boolean;
 }
 
 export interface ReconcileMountResult {

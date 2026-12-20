@@ -58,6 +58,10 @@ inputs:
     description: "Enable GitHub auto-merge (--squash) on upstream PRs opened for pushed local edits."
     required: false
     default: "false"
+  group-upstream-prs:
+    description: "Group multi-mount upstream pushes targeting the same (repo, ref) onto one atomic PR branch."
+    required: false
+    default: "true"
   upstream-pr-footer:
     description: "Optional extra Markdown appended to upstream PR descriptions (e.g. repository-specific PR checklist)."
     required: false
@@ -86,7 +90,7 @@ outputs:
     value: ${{ steps.reconcile.outputs.exit_code }}
   pr-url:
     description: "URL of the opened or updated consumer pull request, if any."
-    value: ${{ steps.consumer_pr.outputs.pr_url }}
+    value: ${{ steps.consumer_pr.outputs.pr_url || steps.precheck.outputs.pr_url }}
 
 runs:
   using: "composite"
@@ -136,7 +140,12 @@ runs:
       env:
         GRAFT_BIN: ${{ steps.prepare.outputs.bin }}
         GRAFT_GIT_PROTOCOL: ${{ steps.git_auth.outputs.git_protocol }}
+        GH_TOKEN: ${{ inputs.token }}
         INPUT_MOUNT: ${{ inputs.mount }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        PR_BRANCH: ${{ inputs.branch }}
+        AUTO_MERGE: ${{ inputs.auto-merge }}
       run: |
         MOUNT_ARG="$(printf '%s' "${INPUT_MOUNT:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         if [ "$MOUNT_ARG" = "all" ] || [ "$MOUNT_ARG" = "*" ] || [[ "$MOUNT_ARG" == *,* ]]; then
@@ -156,25 +165,121 @@ runs:
           echo "All Graft mounts are in-sync; skipping install and reconcile."
           echo "noop=true" >> "$GITHUB_OUTPUT"
         else
-          node -e '
+          CHECK_EXIT="$CHECK_EXIT" node -e '
             const fs = require("node:fs");
             const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const outFile = process.env.GITHUB_OUTPUT;
             const raw = fs.readFileSync(path.join(process.env.RUNNER_TEMP, "graft-precheck.json"), "utf8").trim();
+            let reports = null;
             try {
-              const reports = JSON.parse(raw);
-              if (Array.isArray(reports) && reports.length > 0) {
-                const nonSync = reports.filter((r) => r.state !== "in-sync");
-                if (nonSync.length > 0 && nonSync.every((r) => r.state === "source-error")) {
-                  for (const r of nonSync) {
-                    console.error(`::error::Mount "${r.name}" failed upstream fetch during precheck: ${r.sourceError || "unknown source-error"}`);
-                  }
-                  process.exit(1);
-                }
-              }
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed) && parsed.length > 0) reports = parsed;
             } catch {}
+
+            if (reports) {
+              const nonSync = reports.filter((r) => r.state !== "in-sync");
+              if (nonSync.length > 0 && nonSync.every((r) => r.state === "source-error")) {
+                for (const r of nonSync) {
+                  console.error(`::error::Mount "${r.name}" failed upstream fetch during precheck: ${r.sourceError || "unknown source-error"}`);
+                }
+                process.exit(1);
+              }
+
+              // Fast-path: if all drifted mounts are purely `behind` and an open, non-draft, non-conflicting
+              // consumer PR on PR_BRANCH already locks every mount to the exact upstream HEAD, skip redundant
+              // install + --verify re-runs (e.g. 6-hour crons while a clean PR awaits merge).
+              const canSkipViaOpenPr =
+                process.env.INPUT_DRY_RUN !== "true" &&
+                process.env.INPUT_MODE !== "push" &&
+                Boolean((process.env.GH_TOKEN || "").trim()) &&
+                Boolean((process.env.GITHUB_REPOSITORY || "").trim()) &&
+                nonSync.length > 0 &&
+                nonSync.every((r) => r.state === "behind" && Boolean(r.upstreamCommit));
+
+              if (canSkipViaOpenPr) {
+                try {
+                  const repoSlug = process.env.GITHUB_REPOSITORY;
+                  const owner = repoSlug.split("/")[0];
+                  const branch = process.env.PR_BRANCH || "chore/graft-sync";
+                  const openPrs = JSON.parse(
+                    execFileSync(
+                      "gh",
+                      ["api", `repos/${repoSlug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`],
+                      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+                    ),
+                  );
+                  if (Array.isArray(openPrs) && openPrs.length > 0 && !openPrs[0].draft) {
+                    const prNum = String(openPrs[0].number);
+                    const prUrl = openPrs[0].html_url;
+                    const detail = JSON.parse(
+                      execFileSync("gh", ["api", `repos/${repoSlug}/pulls/${prNum}`], {
+                        encoding: "utf8",
+                        stdio: ["ignore", "pipe", "pipe"],
+                      }),
+                    );
+                    if (!detail.draft && detail.mergeable_state !== "dirty") {
+                      execFileSync("git", ["fetch", "--depth=1", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
+                        stdio: "pipe",
+                      });
+                      const branchManifest = JSON.parse(
+                        execFileSync("git", ["show", `refs/remotes/origin/${branch}:graft.json`], {
+                          encoding: "utf8",
+                          stdio: ["ignore", "pipe", "pipe"],
+                        }),
+                      );
+                      const localManifest = JSON.parse(fs.readFileSync("graft.json", "utf8"));
+                      const allUpToDate = reports.every((r) => {
+                        const bm = branchManifest?.mounts?.[r.name];
+                        const lm = localManifest?.mounts?.[r.name];
+                        if (!bm || !lm) return false;
+                        if (bm.from !== lm.from || bm.to !== lm.to || bm.ref !== lm.ref) return false;
+                        if (r.state === "behind") {
+                          return Boolean(r.upstreamCommit) && bm.commit === r.upstreamCommit;
+                        }
+                        return bm.commit === lm.commit;
+                      });
+                      if (allUpToDate) {
+                        console.log(`Open consumer PR #${prNum} (${prUrl}) already matches upstream HEAD for all mounts; skipping redundant install and verify.`);
+                        if (process.env.AUTO_MERGE === "true") {
+                          try {
+                            execFileSync("gh", ["pr", "merge", "--auto", "--squash", prUrl], { encoding: "utf8", stdio: "pipe" });
+                            console.log(`Enabled auto-merge on ${prUrl}`);
+                          } catch (err) {
+                            const msg = err.stderr?.toString().trim() || err.message;
+                            if (/Auto merge is not allowed|enablePullRequestAutoMerge/i.test(msg)) {
+                              console.log(`::notice::Auto-merge is disabled on ${repoSlug}. Run \`gh repo edit ${repoSlug} --enable-auto-merge\` (or enable "Allow auto-merge" in repo Settings -> General) to let Graft auto-merge verified PRs.`);
+                              if (detail.mergeable_state === "clean") {
+                                try {
+                                  execFileSync(
+                                    "gh",
+                                    ["api", "--method", "PUT", `repos/${repoSlug}/pulls/${prNum}/merge`, "--input", "-"],
+                                    { input: JSON.stringify({ merge_method: "squash" }), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+                                  );
+                                  console.log(`Merged clean PR immediately via REST fallback: ${prUrl}`);
+                                } catch (mergeErr) {
+                                  console.log(`REST merge fallback skipped: ${mergeErr.stderr?.toString().trim() || mergeErr.message}`);
+                                }
+                              }
+                            } else {
+                              console.log(`Auto-merge skipped: ${msg}`);
+                            }
+                          }
+                        }
+                        if (outFile) {
+                          fs.appendFileSync(outFile, `noop=true\npr_url=${prUrl}\n`);
+                        }
+                        process.exit(0);
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            }
+
+            console.log(`Drift detected (check exit=${process.env.CHECK_EXIT || "1"}); proceeding to full reconciliation.`);
+            if (outFile) fs.appendFileSync(outFile, "noop=false\n");
           '
-          echo "Drift detected (check exit=$CHECK_EXIT); proceeding to full reconciliation."
-          echo "noop=false" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Install workspace dependencies (only on drift)
@@ -199,6 +304,7 @@ runs:
         INPUT_VERIFY: ${{ inputs.verify }}
         INPUT_ALLOW_DELETES: ${{ inputs.allow-deletes }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_GROUP_UPSTREAM_PRS: ${{ inputs.group-upstream-prs }}
       run: |
         MOUNT_ARG="$(printf '%s' "${INPUT_MOUNT:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         if [ "$MOUNT_ARG" = "all" ] || [ "$MOUNT_ARG" = "*" ] || [[ "$MOUNT_ARG" == *,* ]]; then
@@ -217,6 +323,9 @@ runs:
         fi
         if [ "$INPUT_DRY_RUN" = "true" ]; then
           ARGS+=("--dry-run")
+        fi
+        if [ "$INPUT_GROUP_UPSTREAM_PRS" = "false" ]; then
+          ARGS+=("--no-group-by-repo")
         fi
         set +e
         node "$GRAFT_BIN" "${ARGS[@]}" > "$RUNNER_TEMP/graft-reconcile.json"
@@ -276,59 +385,111 @@ runs:
           const wantAutoMerge = process.env.AUTO_MERGE_UPSTREAM === "true";
           const footer = (process.env.UPSTREAM_PR_FOOTER || "").trim();
 
-          const tryAutoMerge = (repo, prRef) => {
+          const tryAutoMerge = (repo, prRef, prUrl) => {
             if (!wantAutoMerge) return;
             try {
               execFileSync("gh", ["pr", "merge", "--auto", "--squash", "--repo", repo, String(prRef)], { encoding: "utf8", stdio: "pipe" });
               console.log(`Enabled auto-merge on ${repo}#${prRef}`);
             } catch (err) {
-              console.log(`Auto-merge skipped on ${repo}#${prRef}: ${err.stderr?.toString().trim() || err.message}`);
+              const msg = err.stderr?.toString().trim() || err.message;
+              if (/Auto merge is not allowed|enablePullRequestAutoMerge/i.test(msg)) {
+                console.log(`::notice::Auto-merge is disabled on ${repo}. Run \`gh repo edit ${repo} --enable-auto-merge\` (or enable "Allow auto-merge" in repo Settings -> General).`);
+                try {
+                  const detail = JSON.parse(
+                    execFileSync("gh", ["api", `repos/${repo}/pulls/${prRef}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
+                  );
+                  if (!detail.draft && detail.mergeable_state === "clean") {
+                    execFileSync(
+                      "gh",
+                      ["api", "--method", "PUT", `repos/${repo}/pulls/${prRef}/merge`, "--input", "-"],
+                      { input: JSON.stringify({ merge_method: "squash" }), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+                    );
+                    console.log(`Merged clean upstream PR immediately via REST fallback: ${prUrl || `${repo}#${prRef}`}`);
+                  }
+                } catch (mergeErr) {
+                  console.log(`REST merge fallback skipped on ${repo}#${prRef}: ${mergeErr.stderr?.toString().trim() || mergeErr.message}`);
+                }
+              } else {
+                console.log(`Auto-merge skipped on ${repo}#${prRef}: ${msg}`);
+              }
             }
           };
 
+          // Group pushed mounts by (repo, branch) so atomic multi-mount pushes open/update ONE upstream PR.
+          const groupedPushes = new Map();
           for (const m of report.mounts || []) {
             if (!m.push || (!m.push.remotePushed && !m.push.remoteUpToDate) || !m.push.branch) continue;
-            const upOwner = String(m.repo).split("/")[0];
+            const key = `${m.repo}::${m.push.branch}`;
+            if (!groupedPushes.has(key)) groupedPushes.set(key, []);
+            groupedPushes.get(key).push(m);
+          }
+
+          for (const group of groupedPushes.values()) {
+            const first = group[0];
+            const upRepo = first.repo;
+            const branch = first.push.branch;
+            const upOwner = String(upRepo).split("/")[0];
+            const mountNames = group.map((m) => m.name);
+            const titleSubject =
+              mountNames.length === 1
+                ? mountNames[0]
+                : mountNames.length <= 3
+                  ? mountNames.join(", ")
+                  : `${mountNames.length} mounts (${mountNames.slice(0, 3).join(", ")}, ...)`;
+            const prTitle = `chore(graft): reconcile ${titleSubject} from ${process.env.GITHUB_REPOSITORY}`;
+            const bodyParts = [
+              `Automated upstream reconciliation pushed from \`${process.env.GITHUB_REPOSITORY}\` via \`graft reconcile\`.`,
+              "",
+            ];
+            for (const m of group) {
+              const touched = [...(m.push.pushed || []), ...(m.push.added || []), ...(m.push.deleted || [])];
+              bodyParts.push(
+                `- Mount: \`${m.name}\` (\`${m.to}\` -> \`${m.from}\`)`,
+                `  - Files (${touched.length}): ${touched.slice(0, 20).map((f) => `\`${f}\``).join(", ")}${touched.length > 20 ? " ..." : ""}`,
+              );
+            }
+            if (footer) {
+              bodyParts.push("", footer);
+            }
+            const prBody = bodyParts.join("\n");
+
             const existing = JSON.parse(
               execFileSync(
                 "gh",
-                ["api", `repos/${m.repo}/pulls?state=open&head=${encodeURIComponent(`${upOwner}:${m.push.branch}`)}`],
+                ["api", `repos/${upRepo}/pulls?state=open&head=${encodeURIComponent(`${upOwner}:${branch}`)}`],
                 { encoding: "utf8" },
               ),
             );
             if (Array.isArray(existing) && existing.length > 0) {
-              console.log(`Upstream PR already open for ${m.name}: ${existing[0].html_url}`);
-              tryAutoMerge(m.repo, existing[0].number);
+              const num = String(existing[0].number);
+              const url = existing[0].html_url;
+              execFileSync(
+                "gh",
+                ["api", "--method", "PATCH", `repos/${upRepo}/pulls/${num}`, "--input", "-"],
+                { input: JSON.stringify({ title: prTitle, body: prBody }), stdio: ["pipe", "ignore", "inherit"] },
+              );
+              console.log(`Updated upstream PR for ${mountNames.join(", ")}: ${url}`);
+              tryAutoMerge(upRepo, num, url);
               continue;
-            }
-            const touched = [...(m.push.pushed || []), ...(m.push.added || []), ...(m.push.deleted || [])];
-            const bodyParts = [
-              `Automated upstream reconciliation pushed from \`${process.env.GITHUB_REPOSITORY}\` via \`graft reconcile\`.`,
-              "",
-              `- Mount: \`${m.name}\` (\`${m.to}\` -> \`${m.from}\`)`,
-              `- Files (${touched.length}): ${touched.slice(0, 20).map((f) => `\`${f}\``).join(", ")}${touched.length > 20 ? " ..." : ""}`,
-            ];
-            if (footer) {
-              bodyParts.push("", footer);
             }
             const created = JSON.parse(
               execFileSync(
                 "gh",
-                ["api", "--method", "POST", `repos/${m.repo}/pulls`, "--input", "-"],
+                ["api", "--method", "POST", `repos/${upRepo}/pulls`, "--input", "-"],
                 {
                   input: JSON.stringify({
-                    title: `chore(graft): reconcile ${m.name} from ${process.env.GITHUB_REPOSITORY}`,
-                    head: m.push.branch,
-                    base: m.ref || "main",
-                    body: bodyParts.join("\n"),
+                    title: prTitle,
+                    head: branch,
+                    base: first.ref || "main",
+                    body: prBody,
                   }),
                   encoding: "utf8",
                 },
               ),
             );
             const url = created.html_url;
-            console.log(`Opened upstream PR for ${m.name}: ${url}`);
-            tryAutoMerge(m.repo, created.number);
+            console.log(`Opened upstream PR for ${mountNames.join(", ")}: ${url}`);
+            tryAutoMerge(upRepo, created.number, url);
           }
         '
 
@@ -425,22 +586,23 @@ runs:
           );
 
           let prUrl = "";
+          let prNum = "";
           if (Array.isArray(existing) && existing.length > 0) {
-            const num = String(existing[0].number);
+            prNum = String(existing[0].number);
             prUrl = existing[0].html_url;
             const bodyText = fs.readFileSync(bodyFile, "utf8");
             execFileSync(
               "gh",
-              ["api", "--method", "PATCH", `repos/${repoSlug}/pulls/${num}`, "--input", "-"],
+              ["api", "--method", "PATCH", `repos/${repoSlug}/pulls/${prNum}`, "--input", "-"],
               { input: JSON.stringify({ title, body: bodyText }), stdio: ["pipe", "ignore", "inherit"] },
             );
             if (isDraft && !existing[0].draft) {
-              try { execFileSync("gh", ["pr", "ready", "--undo", num], { stdio: "pipe" }); } catch (err) {
-                console.log(`Draft toggle skipped on #${num}: ${err.stderr?.toString().trim() || err.message}`);
+              try { execFileSync("gh", ["pr", "ready", "--undo", prNum], { stdio: "pipe" }); } catch (err) {
+                console.log(`Draft toggle skipped on #${prNum}: ${err.stderr?.toString().trim() || err.message}`);
               }
             } else if (!isDraft && existing[0].draft) {
-              try { execFileSync("gh", ["pr", "ready", num], { stdio: "pipe" }); } catch (err) {
-                console.log(`Ready-for-review toggle skipped on #${num}: ${err.stderr?.toString().trim() || err.message}`);
+              try { execFileSync("gh", ["pr", "ready", prNum], { stdio: "pipe" }); } catch (err) {
+                console.log(`Ready-for-review toggle skipped on #${prNum}: ${err.stderr?.toString().trim() || err.message}`);
               }
             }
             console.log(`Updated consumer PR: ${prUrl}`);
@@ -462,6 +624,7 @@ runs:
                 },
               ),
             );
+            prNum = String(created.number);
             prUrl = created.html_url;
             console.log(`Opened consumer PR: ${prUrl}`);
           }
@@ -471,7 +634,32 @@ runs:
               execFileSync("gh", ["pr", "merge", "--auto", "--squash", prUrl], { encoding: "utf8", stdio: "pipe" });
               console.log(`Enabled auto-merge on ${prUrl}`);
             } catch (err) {
-              console.log(`Auto-merge skipped: ${err.stderr?.toString().trim() || err.message}`);
+              const msg = err.stderr?.toString().trim() || err.message;
+              if (/Auto merge is not allowed|enablePullRequestAutoMerge/i.test(msg)) {
+                console.log(`::notice::Auto-merge is disabled on ${repoSlug}. Run \`gh repo edit ${repoSlug} --enable-auto-merge\` (or enable "Allow auto-merge" in repo Settings -> General) to let Graft auto-merge verified PRs.`);
+                if (prNum) {
+                  try {
+                    const detail = JSON.parse(
+                      execFileSync("gh", ["api", `repos/${repoSlug}/pulls/${prNum}`], {
+                        encoding: "utf8",
+                        stdio: ["ignore", "pipe", "pipe"],
+                      }),
+                    );
+                    if (!detail.draft && detail.mergeable_state === "clean") {
+                      execFileSync(
+                        "gh",
+                        ["api", "--method", "PUT", `repos/${repoSlug}/pulls/${prNum}/merge`, "--input", "-"],
+                        { input: JSON.stringify({ merge_method: "squash" }), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+                      );
+                      console.log(`Merged clean consumer PR immediately via REST fallback: ${prUrl}`);
+                    }
+                  } catch (mergeErr) {
+                    console.log(`REST merge fallback skipped: ${mergeErr.stderr?.toString().trim() || mergeErr.message}`);
+                  }
+                }
+              } else {
+                console.log(`Auto-merge skipped: ${msg}`);
+              }
             }
           }
 
