@@ -71,6 +71,7 @@ const BOOLEAN_FLAGS = new Set([
   "allow-deletes",
   "no-fetch",
   "no-header",
+  "no-group-by-repo",
   "save-local",
   "from-local",
   "remote",
@@ -580,6 +581,7 @@ function main() {
       force: Boolean(flags.force),
       verify: typeof flags.verify === "string" ? flags.verify : null,
       localOverride,
+      groupByRepo: !flags["no-group-by-repo"],
     });
     if (typeof flags["pr-body"] === "string" && report.prBody) {
       const outPath = path.resolve(invokeCwd, flags["pr-body"]);

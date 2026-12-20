@@ -320,7 +320,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: gwendall/graft@v0.6.2
+      - uses: gwendall/graft@v0.7.0
         with:
           token: \${{ secrets.GRAFT_SYNC_TOKEN }}
           install-command: pnpm install --frozen-lockfile

@@ -4,6 +4,7 @@ import { formatReconcilePrMarkdown } from "./changelog.js";
 import { checkMounts, pullMount, pushMount } from "./engine.js";
 import { PROTECTED_BRANCH_NAMES } from "./files.js";
 import { assertValidBranchName, isGitRepo, resolveRefCommit, resolveSourceRepo, withGraftSession } from "./git.js";
+import { normalizeRepoKey } from "./links.js";
 import { readManifest } from "./manifest.js";
 import type {
   CheckMountReport,
@@ -27,6 +28,34 @@ function buildReconcileBranchName(branchPrefix: string | undefined, mountName: s
       .replace(/[^a-zA-Z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "") || "mount";
   const branch = `${cleanPrefix}/${cleanMount}`;
+  assertValidBranchName(branch);
+  if (PROTECTED_BRANCH_NAMES.has(branch)) {
+    throw new Error(`Refusing to use protected branch "${branch}" for reconciliation.`);
+  }
+  return branch;
+}
+
+function buildReconcileGroupBranchName(
+  branchPrefix: string | undefined,
+  repoSpec: string,
+  refBranch: string,
+): string {
+  const cleanPrefix = String(branchPrefix || "graft/reconcile").replace(/^\/+|\/+$/g, "");
+  const normalized = normalizeRepoKey(repoSpec) || String(repoSpec || "repo");
+  const lastSeg = normalized
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "")
+    .split(/[/:]+/)
+    .filter(Boolean)
+    .pop();
+  const cleanRepo =
+    String(lastSeg || "repo")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "repo";
+  let branch = `${cleanPrefix}/${cleanRepo}`;
+  if (branch === refBranch || PROTECTED_BRANCH_NAMES.has(branch)) {
+    branch = `${cleanPrefix}/${cleanRepo}-sync`;
+  }
   assertValidBranchName(branch);
   if (PROTECTED_BRANCH_NAMES.has(branch)) {
     throw new Error(`Refusing to use protected branch "${branch}" for reconciliation.`);
@@ -140,6 +169,7 @@ export function reconcileMounts(
     force = false,
     verify = null,
     localOverride = null,
+    groupByRepo = true,
   } = opts;
 
   if (!VALID_MODES.has(mode)) {
@@ -159,6 +189,9 @@ export function reconcileMounts(
   const pendingPushes: Array<{
     idx: number;
     name: string;
+    repo: string;
+    repoKey: string;
+    ref: string;
     targetBranch: string;
     commitMsg: string;
     forcePushFlag: boolean;
@@ -434,6 +467,9 @@ export function reconcileMounts(
         pendingPushes.push({
           idx,
           name: r.name,
+          repo: r.repo,
+          repoKey: normalizeRepoKey(r.repo) || r.repo,
+          ref: String(r.ref || "main").replace(/^refs\/heads\//, ""),
           targetBranch,
           commitMsg: commitMessage || buildDefaultCommitMessage(r.name, r),
           forcePushFlag: forcePush,
@@ -472,6 +508,9 @@ export function reconcileMounts(
           pendingPushes.push({
             idx,
             name: r.name,
+            repo: r.repo,
+            repoKey: normalizeRepoKey(r.repo) || r.repo,
+            ref: String(r.ref || "main").replace(/^refs\/heads\//, ""),
             targetBranch,
             commitMsg: commitMessage || buildDefaultCommitMessage(r.name, r),
             forcePushFlag: forcePush,
@@ -580,6 +619,9 @@ export function reconcileMounts(
           pendingPushes.push({
             idx,
             name: r.name,
+            repo: r.repo,
+            repoKey: normalizeRepoKey(r.repo) || r.repo,
+            ref: String(r.ref || "main").replace(/^refs\/heads\//, ""),
             targetBranch,
             commitMsg: commitMessage || buildDefaultCommitMessage(r.name, postCheck),
             forcePushFlag: forcePush,
@@ -613,6 +655,31 @@ export function reconcileMounts(
     }
   }
 
+  // Reflect grouped branch target in dry-run output when 2+ mounts share an upstream (repo, ref)
+  if (dryRun && groupByRepo) {
+    const dryPushGroups = new Map<string, ReconcileMountResult[]>();
+    for (const m of mountResults) {
+      if (m.action === "would-push" || m.action === "would-merge-and-push") {
+        const refBranch = String(m.ref || "main").replace(/^refs\/heads\//, "");
+        const key = `${normalizeRepoKey(m.repo) || m.repo}::${refBranch}`;
+        const list = dryPushGroups.get(key) ?? [];
+        list.push(m);
+        dryPushGroups.set(key, list);
+      }
+    }
+    for (const group of dryPushGroups.values()) {
+      if (group.length < 2) continue;
+      const refBranch = String(group[0].ref || "main").replace(/^refs\/heads\//, "");
+      const groupBranch = buildReconcileGroupBranchName(branchPrefix, group[0].repo, refBranch);
+      for (const m of group) {
+        m.reason =
+          m.action === "would-merge-and-push"
+            ? `3-way merge then push grouped to ${groupBranch} if edits remain`
+            : `grouped target branch ${groupBranch}`;
+      }
+    }
+  }
+
   // Phase 2: Run optional `--verify` BEFORE pushing anything upstream!
   let verification: ReconcileVerificationResult | null = null;
   if (verify && !dryRun && !hasConflicts && !hasErrors && (changedLocal || pendingPushes.length > 0)) {
@@ -621,7 +688,68 @@ export function reconcileMounts(
 
   // Phase 3: Execute upstream pushes ONLY if verification passed (or was omitted) and no conflicts/errors
   if (!hasConflicts && !hasErrors && (!verification || verification.ok)) {
-    for (const p of pendingPushes) {
+    const pushGroups: Array<typeof pendingPushes> = [];
+    if (groupByRepo) {
+      const byKey = new Map<string, typeof pendingPushes>();
+      for (const p of pendingPushes) {
+        const key = `${p.repoKey}::${p.ref}::${p.forcePushFlag ? "1" : "0"}::${p.forceFlag ? "1" : "0"}`;
+        let list = byKey.get(key);
+        if (!list) {
+          list = [];
+          byKey.set(key, list);
+          pushGroups.push(list);
+        }
+        list.push(p);
+      }
+    } else {
+      for (const p of pendingPushes) pushGroups.push([p]);
+    }
+
+    for (const group of pushGroups) {
+      if (group.length >= 2 && groupByRepo) {
+        try {
+          const groupBranch = buildReconcileGroupBranchName(branchPrefix, group[0].repo, group[0].ref);
+          const commitMessages: Record<string, string> = {};
+          for (const p of group) commitMessages[p.name] = p.commitMsg;
+          const pushResults = pushMount(cwd, null, {
+            mountNames: group.map((p) => p.name),
+            branch: groupBranch,
+            commitMessages,
+            remote,
+            forcePush: group[0].forcePushFlag,
+            force: group[0].forceFlag,
+            localOverride,
+          });
+          const byName = new Map(pushResults.map((res) => [res.name, res]));
+          for (const p of group) {
+            const pushRes = byName.get(p.name);
+            if (!pushRes) continue;
+            if (pushRes.committed || pushRes.remotePushed || pushRes.remoteUpToDate) {
+              pushedUpstream = true;
+            }
+            mountResults[p.idx] = {
+              ...mountResults[p.idx],
+              finalState: pushRes.pushedToTrackedRef ? "in-sync" : p.postState,
+              action: p.merged ? "merged-and-pushed" : "pushed",
+              pull: p.pullRes,
+              push: pushRes,
+            };
+          }
+        } catch (err) {
+          hasErrors = true;
+          const msg = err instanceof Error ? err.message : String(err);
+          for (const p of group) {
+            mountResults[p.idx] = {
+              ...mountResults[p.idx],
+              action: "error",
+              error: msg,
+            };
+          }
+        }
+        continue;
+      }
+
+      const p = group[0];
       try {
         const [pushRes] = pushMount(cwd, p.name, {
           branch: p.targetBranch,

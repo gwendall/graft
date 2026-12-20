@@ -471,8 +471,10 @@ export function pushMount(
   const mountName = isOptsSecond ? (mountNameOrOpts.mountName ?? null) : mountNameOrOpts;
   const opts = isOptsSecond ? mountNameOrOpts : maybeOpts;
   const {
+    mountNames = null,
     branch = null,
     commitMessage = null,
+    commitMessages = null,
     dryRun = false,
     remote = false,
     forcePush = false,
@@ -488,7 +490,15 @@ export function pushMount(
     if (!dryRun) pruneDeadStaleLocks();
     return withRepoLock(cwd, () => {
     const manifest = readManifest(cwd);
-    const names = resolveMountNames(manifest, mountName);
+    const names =
+      Array.isArray(mountNames) && mountNames.length > 0
+        ? mountNames.map((n) => {
+            if (!Object.hasOwn(manifest.mounts, n)) {
+              throw new Error(`Mount "${n}" not found in graft.json.`);
+            }
+            return n;
+          })
+        : resolveMountNames(manifest, mountName);
     const cacheLockKeys = names.map((n) => getSourceCacheLockKey(cwd, manifest.mounts[n], { mountName: n, localOverride }));
 
     return withCacheLocks(cacheLockKeys, () => {
@@ -612,7 +622,9 @@ export function pushMount(
         }
 
         const effectiveCommitMsg =
-          commitMessage || (wantRemotePush ? `graft(${name}): upstream local fixes` : null);
+          (commitMessages && Object.hasOwn(commitMessages, name) ? commitMessages[name] : null) ||
+          commitMessage ||
+          (wantRemotePush ? `graft(${name}): upstream local fixes` : null);
         const ref = mount.ref || "main";
         const upstreamIsBare = upstreamIsGit && isBareGitRepo(srcRepoDir);
         const currentUpstreamBranch = upstreamIsGit ? getCurrentBranch(srcRepoDir) : null;
@@ -900,8 +912,19 @@ export function pushMount(
 
       // Phase 2: Execute validated plans (stacking commits cleanly when multiple mounts share one upstream repo + branch!)
       const advancedBranchBase = new Map<string, string>();
+      const lastWorktreePushIdxByBranchKey = new Map<string, number>();
+      if (!dryRun && branch) {
+        for (let i = 0; i < plans.length; i++) {
+          const p = plans[i];
+          if (!p.noChanges && p.useWorktree && p.wantRemotePush) {
+            lastWorktreePushIdxByBranchKey.set(`${path.resolve(p.srcRepoDir)}:${branch}`, i);
+          }
+        }
+      }
+      const resultsByBranchKey = new Map<string, PushMountResult[]>();
       const results: PushMountResult[] = [];
-      for (const plan of plans) {
+      for (let planIdx = 0; planIdx < plans.length; planIdx++) {
+        const plan = plans[planIdx];
         const {
           name,
           mount,
@@ -1026,7 +1049,9 @@ export function pushMount(
             if (branchKey && nextCommit && nextCommit !== "local") {
               advancedBranchBase.set(branchKey, nextCommit);
             }
-            if (wantRemotePush) {
+            const isFinalPushForBranch =
+              !branchKey || lastWorktreePushIdxByBranchKey.get(branchKey) === planIdx;
+            if (wantRemotePush && isFinalPushForBranch) {
               if (!hasRemote(wtDir, "origin")) {
                 throw new Error(`Upstream repo at ${srcRepoDir} has no "origin" remote to push branch "${branch}".`);
               }
@@ -1194,7 +1219,7 @@ export function pushMount(
           invalidateGraftSessionRepo(srcRepoDir);
         }
 
-        results.push({
+        const pushResult: PushMountResult = {
           name,
           pushed: modified.map((x) => x.rel),
           added: added.map((x) => x.rel),
@@ -1208,7 +1233,20 @@ export function pushMount(
           isolatedWorktree: useWorktree,
           pushedToTrackedRef,
           resolvedVia,
-        });
+        };
+        results.push(pushResult);
+        if (useWorktree && wantRemotePush && branchKey) {
+          const groupResults = resultsByBranchKey.get(branchKey) ?? [];
+          groupResults.push(pushResult);
+          resultsByBranchKey.set(branchKey, groupResults);
+          if (lastWorktreePushIdxByBranchKey.get(branchKey) === planIdx) {
+            for (const prev of groupResults) {
+              prev.remotePushed = remotePushed;
+              prev.remoteUpToDate = remoteUpToDate;
+              prev.prUrl = prUrl;
+            }
+          }
+        }
       }
 
       return results;
