@@ -242,14 +242,31 @@ runs:
                       if (allUpToDate) {
                         console.log(`Open consumer PR #${prNum} (${prUrl}) already matches upstream HEAD for all mounts; skipping redundant install and verify.`);
                         if (process.env.AUTO_MERGE === "true") {
+                          const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
                           try {
                             execFileSync("gh", ["pr", "merge", "--auto", "--squash", prUrl], { encoding: "utf8", stdio: "pipe" });
                             console.log(`Enabled auto-merge on ${prUrl}`);
                           } catch (err) {
                             const msg = err.stderr?.toString().trim() || err.message;
-                            if (/Auto merge is not allowed|enablePullRequestAutoMerge/i.test(msg)) {
+                            if (/Auto merge is not allowed/i.test(msg)) {
                               console.log(`::notice::Auto-merge is disabled on ${repoSlug}. Run \`gh repo edit ${repoSlug} --enable-auto-merge\` (or enable "Allow auto-merge" in repo Settings -> General) to let Graft auto-merge verified PRs.`);
-                              if (detail.mergeable_state === "clean") {
+                            }
+                            if (/Auto merge is not allowed|in clean status|enablePullRequestAutoMerge/i.test(msg)) {
+                              let prDetail = detail;
+                              for (let attempt = 0; attempt < 4 && prDetail.mergeable_state === "unknown"; attempt++) {
+                                sleepMs(2000);
+                                try {
+                                  prDetail = JSON.parse(
+                                    execFileSync("gh", ["api", `repos/${repoSlug}/pulls/${prNum}`], {
+                                      encoding: "utf8",
+                                      stdio: ["ignore", "pipe", "pipe"],
+                                    }),
+                                  );
+                                } catch {
+                                  break;
+                                }
+                              }
+                              if (!prDetail.draft && prDetail.mergeable_state === "clean") {
                                 try {
                                   execFileSync(
                                     "gh",
@@ -260,6 +277,8 @@ runs:
                                 } catch (mergeErr) {
                                   console.log(`REST merge fallback skipped: ${mergeErr.stderr?.toString().trim() || mergeErr.message}`);
                                 }
+                              } else {
+                                console.log(`REST merge fallback skipped (mergeable_state=${prDetail.mergeable_state || "unknown"}): ${msg}`);
                               }
                             } else {
                               console.log(`Auto-merge skipped: ${msg}`);
@@ -385,6 +404,7 @@ runs:
           const wantAutoMerge = process.env.AUTO_MERGE_UPSTREAM === "true";
           const footer = (process.env.UPSTREAM_PR_FOOTER || "").trim();
 
+          const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
           const tryAutoMerge = (repo, prRef, prUrl) => {
             if (!wantAutoMerge) return;
             try {
@@ -392,12 +412,20 @@ runs:
               console.log(`Enabled auto-merge on ${repo}#${prRef}`);
             } catch (err) {
               const msg = err.stderr?.toString().trim() || err.message;
-              if (/Auto merge is not allowed|enablePullRequestAutoMerge/i.test(msg)) {
+              if (/Auto merge is not allowed/i.test(msg)) {
                 console.log(`::notice::Auto-merge is disabled on ${repo}. Run \`gh repo edit ${repo} --enable-auto-merge\` (or enable "Allow auto-merge" in repo Settings -> General).`);
+              }
+              if (/Auto merge is not allowed|in clean status|enablePullRequestAutoMerge/i.test(msg)) {
                 try {
-                  const detail = JSON.parse(
+                  let detail = JSON.parse(
                     execFileSync("gh", ["api", `repos/${repo}/pulls/${prRef}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
                   );
+                  for (let attempt = 0; attempt < 4 && detail.mergeable_state === "unknown"; attempt++) {
+                    sleepMs(2000);
+                    detail = JSON.parse(
+                      execFileSync("gh", ["api", `repos/${repo}/pulls/${prRef}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
+                    );
+                  }
                   if (!detail.draft && detail.mergeable_state === "clean") {
                     execFileSync(
                       "gh",
@@ -405,6 +433,8 @@ runs:
                       { input: JSON.stringify({ merge_method: "squash" }), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
                     );
                     console.log(`Merged clean upstream PR immediately via REST fallback: ${prUrl || `${repo}#${prRef}`}`);
+                  } else {
+                    console.log(`REST merge fallback skipped on ${repo}#${prRef} (mergeable_state=${detail.mergeable_state || "unknown"}): ${msg}`);
                   }
                 } catch (mergeErr) {
                   console.log(`REST merge fallback skipped on ${repo}#${prRef}: ${mergeErr.stderr?.toString().trim() || mergeErr.message}`);
@@ -630,21 +660,33 @@ runs:
           }
 
           if (canAutoMerge && prUrl) {
+            const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
             try {
               execFileSync("gh", ["pr", "merge", "--auto", "--squash", prUrl], { encoding: "utf8", stdio: "pipe" });
               console.log(`Enabled auto-merge on ${prUrl}`);
             } catch (err) {
               const msg = err.stderr?.toString().trim() || err.message;
-              if (/Auto merge is not allowed|enablePullRequestAutoMerge/i.test(msg)) {
+              if (/Auto merge is not allowed/i.test(msg)) {
                 console.log(`::notice::Auto-merge is disabled on ${repoSlug}. Run \`gh repo edit ${repoSlug} --enable-auto-merge\` (or enable "Allow auto-merge" in repo Settings -> General) to let Graft auto-merge verified PRs.`);
+              }
+              if (/Auto merge is not allowed|in clean status|enablePullRequestAutoMerge/i.test(msg)) {
                 if (prNum) {
                   try {
-                    const detail = JSON.parse(
+                    let detail = JSON.parse(
                       execFileSync("gh", ["api", `repos/${repoSlug}/pulls/${prNum}`], {
                         encoding: "utf8",
                         stdio: ["ignore", "pipe", "pipe"],
                       }),
                     );
+                    for (let attempt = 0; attempt < 4 && detail.mergeable_state === "unknown"; attempt++) {
+                      sleepMs(2000);
+                      detail = JSON.parse(
+                        execFileSync("gh", ["api", `repos/${repoSlug}/pulls/${prNum}`], {
+                          encoding: "utf8",
+                          stdio: ["ignore", "pipe", "pipe"],
+                        }),
+                      );
+                    }
                     if (!detail.draft && detail.mergeable_state === "clean") {
                       execFileSync(
                         "gh",
@@ -652,6 +694,8 @@ runs:
                         { input: JSON.stringify({ merge_method: "squash" }), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
                       );
                       console.log(`Merged clean consumer PR immediately via REST fallback: ${prUrl}`);
+                    } else {
+                      console.log(`REST merge fallback skipped (mergeable_state=${detail.mergeable_state || "unknown"}): ${msg}`);
                     }
                   } catch (mergeErr) {
                     console.log(`REST merge fallback skipped: ${mergeErr.stderr?.toString().trim() || mergeErr.message}`);
