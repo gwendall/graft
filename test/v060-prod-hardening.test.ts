@@ -318,6 +318,8 @@ describe("v0.6.0 production hardening regressions", () => {
     assert.ok(actionYml.includes("group-upstream-prs:"), "action.yml must expose group-upstream-prs input");
     assert.ok(actionYml.includes("groupedPushes"), "action.yml must group upstream PRs by (repo, branch)");
     assert.ok(actionYml.includes("pulls/${prNum}/merge"), "action.yml must support REST merge fallback when auto-merge is disabled");
+    assert.ok(actionYml.includes('mergeable_state === "unknown"'), "action.yml must retry when GitHub mergeable_state is still unknown right after push");
+    assert.ok(actionYml.includes("if (/Auto merge is not allowed/i.test(msg))"), "action.yml must only emit auto-merge-disabled notice when auto-merge is actually disabled");
     assert.ok(actionYml.includes("canSkipViaOpenPr"), "action.yml must skip redundant install/verify when open PR matches upstream HEAD");
 
     const fanoutYml = fs.readFileSync(path.join(repoRoot, "fanout/action.yml"), "utf8");
