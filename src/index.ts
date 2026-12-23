@@ -1,4 +1,6 @@
 export { addMount, removeMount, pullMount, pushMount, checkMounts, doctorMounts } from "./engine.js";
+export { scanFleetDoctor } from "./check.js";
+export { auditWorkflows, auditGitHubRepo, fixDoctorIssues, initCiWorkflow, getPackageVersion } from "./workflows.js";
 export { reconcileMounts } from "./reconcile.js";
 export { watchMounts } from "./watch.js";
 export {
@@ -70,7 +72,23 @@ export type {
   CacheInspectResult,
   CacheCleanResult,
   GitTreeSnapshot,
+  DoctorOptions,
   DoctorReport,
+  DoctorFixOptions,
+  DoctorFixAction,
+  DoctorFixReport,
+  WorkflowFindingCode,
+  WorkflowFinding,
+  WorkflowActionRef,
+  WorkflowAuditReport,
+  GitHubAuditFindingCode,
+  GitHubAuditFinding,
+  GitHubAuditReport,
+  InitCiWorkflowType,
+  InitCiOptions,
+  InitCiResult,
+  FleetRepoSummary,
+  FleetDoctorReport,
   WatchEvent,
   WatchOptions,
   CommentStyle,
