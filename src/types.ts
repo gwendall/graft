@@ -285,6 +285,156 @@ export interface GitTreeSnapshot {
   findCaseInsensitiveFile(rel: string): string | null;
 }
 
+export type WorkflowFindingCode =
+  | "outdated-graft-action"
+  | "deprecated-node20-action"
+  | "fragile-force-with-lease"
+  | "graphql-pr-edit"
+  | "custom-sync-script";
+
+export interface WorkflowFinding {
+  file: string;
+  line: number;
+  severity: "warning" | "info";
+  code: WorkflowFindingCode;
+  message: string;
+  fixable: boolean;
+}
+
+export interface WorkflowActionRef {
+  file: string;
+  line: number;
+  action: string;
+  ref: string;
+  shaPinned: boolean;
+  commentVersion: string | null;
+}
+
+export interface WorkflowAuditReport {
+  scannedFiles: number;
+  graftWorkflowFiles: string[];
+  actionRefs: WorkflowActionRef[];
+  usesAutoMerge: boolean;
+  referencedSecrets: string[];
+  prBranches: string[];
+  findings: WorkflowFinding[];
+}
+
+export type GitHubAuditFindingCode =
+  | "auto-merge-disabled"
+  | "delete-branch-disabled"
+  | "missing-secret"
+  | "orphan-sync-pr";
+
+export interface GitHubAuditFinding {
+  code: GitHubAuditFindingCode;
+  severity: "warning" | "info";
+  message: string;
+  fixable: boolean;
+  prNumber?: number;
+  prUrl?: string;
+  branch?: string;
+  secretName?: string;
+}
+
+export interface GitHubAuditReport {
+  available: boolean;
+  repo: string | null;
+  allowAutoMerge: boolean | null;
+  deleteBranchOnMerge: boolean | null;
+  findings: GitHubAuditFinding[];
+  error: string | null;
+}
+
+export interface DoctorOptions {
+  fetchRemote?: boolean;
+  github?: boolean;
+}
+
+export interface DoctorFixOptions {
+  github?: boolean;
+  pinMajor?: boolean;
+  dryRun?: boolean;
+}
+
+export interface DoctorFixAction {
+  kind:
+    | "prune-stale-locks"
+    | "remove-dead-machine-link"
+    | "remove-dead-project-link"
+    | "upgrade-graft-action"
+    | "upgrade-node24-action"
+    | "enable-repo-auto-merge"
+    | "enable-delete-branch-on-merge"
+    | "close-orphan-sync-pr";
+  target: string;
+  description: string;
+  applied: boolean;
+}
+
+export interface DoctorFixReport {
+  ok: boolean;
+  dryRun: boolean;
+  actions: DoctorFixAction[];
+  warnings: string[];
+  errors: string[];
+}
+
+export type InitCiWorkflowType = "reconcile" | "fanout";
+
+export interface InitCiOptions {
+  type?: InitCiWorkflowType;
+  pinMajor?: boolean;
+  verify?: string | null;
+  installCommand?: string | null;
+  tokenSecret?: string | null;
+  sshKeySecret?: string | null;
+  mount?: string | null;
+  branch?: string | null;
+  autoMerge?: boolean;
+  autoMergeUpstream?: boolean;
+  force?: boolean;
+  dryRun?: boolean;
+}
+
+export interface InitCiResult {
+  type: InitCiWorkflowType;
+  path: string;
+  written: boolean;
+  dryRun: boolean;
+  detectedPackageManager: "pnpm" | "bun" | "npm" | "cargo" | "none";
+  detectedVerify: string | null;
+  detectedInstall: string | null;
+  actionRef: string;
+  content: string;
+}
+
+export interface FleetRepoSummary {
+  dir: string;
+  ok: boolean;
+  mountCount: number;
+  states: Record<string, number>;
+  warningCount: number;
+  errorCount: number;
+  workflowFindingCount: number;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface FleetDoctorReport {
+  ok: boolean;
+  root: string;
+  repos: FleetRepoSummary[];
+  totals: {
+    repos: number;
+    healthyRepos: number;
+    mounts: number;
+    warnings: number;
+    errors: number;
+    workflowFindings: number;
+  };
+}
+
 export interface DoctorReport {
   ok: boolean;
   environment: {
@@ -307,6 +457,8 @@ export interface DoctorReport {
     staleLockCount: number;
   };
   mounts: Array<CheckMountReport & { localCheckoutWarning: string | null }>;
+  workflows?: WorkflowAuditReport;
+  github?: GitHubAuditReport;
   warnings: string[];
   errors: string[];
 }

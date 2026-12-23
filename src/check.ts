@@ -33,6 +33,7 @@ import {
   resolveMountNames,
   withReadableSource,
 } from "./sync-helpers.js";
+import { auditGitHubRepo, auditWorkflows, scanFleet } from "./workflows.js";
 import type {
   CheckMountReport,
   CheckMountState,
@@ -267,7 +268,10 @@ export function checkMounts(
 /**
  * Full environment, multi-machine link, and repository health check.
  */
-export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote?: boolean } = {}): DoctorReport {
+export function doctorMounts(
+  cwd: string,
+  { fetchRemote = false, github = false }: { fetchRemote?: boolean; github?: boolean } = {},
+): DoctorReport {
   return withGraftSession(() => {
     const warnings: string[] = [];
     const errors: string[] = [];
@@ -439,6 +443,25 @@ export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote
     );
   }
 
+  const workflows = auditWorkflows(cwd);
+  for (const wfFinding of workflows.findings) {
+    if (wfFinding.severity === "warning") {
+      warnings.push(wfFinding.message);
+    }
+  }
+
+  const githubAudit = github ? auditGitHubRepo(cwd, workflows, mounts) : undefined;
+  if (githubAudit) {
+    if (!githubAudit.available && githubAudit.error) {
+      warnings.push(`GitHub audit skipped: ${githubAudit.error}`);
+    }
+    for (const ghFinding of githubAudit.findings) {
+      if (ghFinding.severity === "warning") {
+        warnings.push(ghFinding.message);
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     environment: {
@@ -457,8 +480,20 @@ export function doctorMounts(cwd: string, { fetchRemote = false }: { fetchRemote
       staleLockCount: cacheInfo.staleLocks.length,
     },
     mounts,
+    workflows,
+    ...(githubAudit ? { github: githubAudit } : {}),
     warnings,
     errors,
   };
   });
+}
+
+/**
+ * Scans a workspace root (e.g. `~/code`) for all repos with `graft.json` and runs a consolidated `doctorMounts` pass.
+ */
+export function scanFleetDoctor(
+  rootDir: string,
+  opts: { maxDepth?: number; fetchRemote?: boolean; github?: boolean } = {},
+) {
+  return scanFleet(rootDir, doctorMounts, opts);
 }

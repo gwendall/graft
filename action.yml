@@ -163,6 +163,53 @@ runs:
         set -e
         if [ "$CHECK_EXIT" -eq 0 ]; then
           echo "All Graft mounts are in-sync; skipping install and reconcile."
+          if [ "${INPUT_DRY_RUN:-false}" != "true" ] && [ "${INPUT_MODE:-both}" != "push" ] && [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+            node -e '
+              const { execFileSync } = require("node:child_process");
+              try {
+                const repoSlug = process.env.GITHUB_REPOSITORY;
+                const owner = repoSlug.split("/")[0];
+                const branch = process.env.PR_BRANCH || "chore/graft-sync";
+                const openPrs = JSON.parse(
+                  execFileSync(
+                    "gh",
+                    ["api", `repos/${repoSlug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`],
+                    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+                  ),
+                );
+                if (Array.isArray(openPrs) && openPrs.length > 0) {
+                  for (const pr of openPrs) {
+                    const num = String(pr.number);
+                    try {
+                      execFileSync(
+                        "gh",
+                        ["api", "--method", "POST", `repos/${repoSlug}/issues/${num}/comments`, "--input", "-"],
+                        {
+                          input: JSON.stringify({
+                            body: "Superseded: all Graft mounts on the base branch are now in-sync. Closing this PR automatically.",
+                          }),
+                          stdio: ["pipe", "ignore", "pipe"],
+                        },
+                      );
+                      execFileSync(
+                        "gh",
+                        ["api", "--method", "PATCH", `repos/${repoSlug}/pulls/${num}`, "--input", "-"],
+                        { input: JSON.stringify({ state: "closed" }), stdio: ["pipe", "ignore", "pipe"] },
+                      );
+                      try {
+                        execFileSync("gh", ["api", "--method", "DELETE", `repos/${repoSlug}/git/refs/heads/${branch}`], {
+                          stdio: "pipe",
+                        });
+                      } catch {}
+                      console.log(`Closed obsolete sync PR #${num} (${pr.html_url}) because base branch is already in-sync.`);
+                    } catch (err) {
+                      console.log(`Could not auto-close obsolete PR #${num}: ${err.stderr?.toString().trim() || err.message}`);
+                    }
+                  }
+                }
+              } catch {}
+            '
+          fi
           echo "noop=true" >> "$GITHUB_OUTPUT"
         else
           CHECK_EXIT="$CHECK_EXIT" node -e '

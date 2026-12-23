@@ -12,7 +12,7 @@ description: Network-first source-synced vendoring across Git repositories (HTTP
 5. Push local fixes back upstream via an isolated worktree (works even without a local upstream clone!): `graft push [name] --branch graft/<slug> --commit "<msg>" [--remote]`
 6. Live local mirror during development (safe for Expo/Metro/Next/Vite; add `--poll` in Docker/WSL2): `graft watch [name]`
 7. Autonomous bidirectional reconciliation (pull + 3-way merge + idempotent upstream PR branch + optional verify + changelog/exports/peerDeps PR body): `graft reconcile [name] [--mode both|pull|push] [--remote] [--verify "<cmd>"] [--pr-body <file>] [--json]`
-8. Reusable GitHub Actions (reconcile + fault-isolated upstream fan-out): `uses: gwendall/graft@v0.7.1` & `uses: gwendall/graft/fanout@v0.7.1`
+8. Reusable GitHub Actions (reconcile + fault-isolated upstream fan-out) & CI self-maintenance: `uses: gwendall/graft@v0` (`@v0.8.0`) & `uses: gwendall/graft/fanout@v0`, plus `graft init ci`, `graft doctor --fix [--github]`, and `graft doctor --scan <dir>`
 9. Optional upstream metadata (`graft.source.json` in `mount.from`): declares `peerDependencies`, `nativeRebuild`, `defaultExclude`, and `notes`
 10. Inspect or prune the bare blobless remote cache: `graft cache` / `graft cache clean`
 11. Remove a mount cleanly: `graft remove <name> [--delete-files]`

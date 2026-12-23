@@ -10,7 +10,9 @@ import {
   cleanCache,
   doctorMounts,
   findProjectRoot,
+  fixDoctorIssues,
   formatBytes,
+  initCiWorkflow,
   inspectCache,
   linkRepo,
   listLinks,
@@ -18,8 +20,10 @@ import {
   pushMount,
   reconcileMounts,
   removeMount,
+  scanFleetDoctor,
   unlinkRepo,
   watchMounts,
+  type InitCiWorkflowType,
   type ReconcileMode,
 } from "../src/index.js";
 
@@ -48,7 +52,8 @@ ${cmd("unlink", "<repo-or-mount> [--project]")}
 ${cmd("links", "[--json]")}
 ${cmd("remove", "<name> [--delete-files]")}
 ${cmd("cache", "[info|clean] [repo-or-key] [--json]")}
-${cmd("doctor", "[--fetch] [--json]")}
+${cmd("doctor", "[--fetch] [--github] [--fix] [--pin-major] [--scan <dir>] [--json]")}
+${cmd("init", "ci [--type <reconcile|fanout>] [--pin-major] [--verify <cmd>] [--auto-merge] [--force] [--dry-run] [--json]")}
 
 ${c.bold("Global options")}
   ${c.cyan("--cwd <dir>")}     ${c.dim("Run as if invoked in <dir> (default: auto-detect nearest graft.json / Git root)")}
@@ -72,6 +77,11 @@ const BOOLEAN_FLAGS = new Set([
   "no-fetch",
   "no-header",
   "no-group-by-repo",
+  "fix",
+  "github",
+  "pin-major",
+  "auto-merge",
+  "auto-merge-upstream",
   "save-local",
   "from-local",
   "remote",
@@ -101,6 +111,13 @@ const VALUE_FLAGS = new Set([
   "mode",
   "verify",
   "pr-body",
+  "scan",
+  "max-depth",
+  "type",
+  "install",
+  "token-secret",
+  "ssh-key-secret",
+  "mount",
 ]);
 
 const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
@@ -110,7 +127,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
   pull: new Set(["cwd", "force", "no-fetch", "from-local", "json", "local", "help"]),
   push: new Set(["cwd", "branch", "commit", "remote", "force-push", "dry-run", "force", "json", "local", "help"]),
   upstream: new Set(["cwd", "branch", "commit", "remote", "force-push", "dry-run", "force", "json", "local", "help"]),
-  reconcile: new Set(["cwd", "mode", "branch-prefix", "commit", "remote", "force-push", "allow-deletes", "dry-run", "no-fetch", "force", "verify", "pr-body", "json", "local", "help"]),
+  reconcile: new Set(["cwd", "mode", "branch-prefix", "commit", "remote", "force-push", "allow-deletes", "dry-run", "no-fetch", "no-group-by-repo", "force", "verify", "pr-body", "json", "local", "help"]),
   watch: new Set(["cwd", "force", "poll", "update-manifest", "local", "help"]),
   check: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
   status: new Set(["cwd", "json", "fetch", "from-local", "local", "help"]),
@@ -118,7 +135,8 @@ const COMMAND_ALLOWED_FLAGS: Record<string, Set<string>> = {
   unlink: new Set(["cwd", "project", "help"]),
   links: new Set(["cwd", "json", "help"]),
   cache: new Set(["cwd", "json", "help"]),
-  doctor: new Set(["cwd", "fetch", "json", "help"]),
+  doctor: new Set(["cwd", "fetch", "github", "fix", "pin-major", "dry-run", "scan", "max-depth", "json", "help"]),
+  init: new Set(["cwd", "type", "pin-major", "verify", "install", "token-secret", "ssh-key-secret", "mount", "branch", "auto-merge", "auto-merge-upstream", "force", "dry-run", "json", "help"]),
 };
 
 type FlagValue = boolean | string | string[];
@@ -480,7 +498,7 @@ function main() {
           rows.push({ icon: c.yellow(g.warn), label: c.yellow("nativeRebuild: true (new native binary / EAS build may be required)") });
         }
         if (r.sourceNote) rows.push({ icon: c.dim(g.info), label: c.dim(r.sourceNote) });
-        for (const line of formatTree(rows)) console.log(line);
+        for (const line of formatTree(rows, { maxItems: Math.max(rows.length, 1) })) console.log(line);
         for (const cf of r.conflicts) {
           console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`CONFLICT: ${cf}`)}`);
         }
@@ -534,7 +552,7 @@ function main() {
         for (const f of r.added) rows.push({ icon: c.green(g.add), label: f, detail: "added" });
         for (const f of r.deleted) rows.push({ icon: c.red(g.del), label: f, detail: "deleted" });
         if (r.prUrl) rows.push({ icon: c.cyan(g.link), label: c.cyan(r.prUrl) });
-        for (const line of formatTree(rows)) console.log(line);
+        for (const line of formatTree(rows, { maxItems: Math.max(rows.length, 1) })) console.log(line);
       }
     }
     return;
@@ -629,7 +647,7 @@ function main() {
           rows.push({ icon: c.yellow(g.warn), label: c.yellow("nativeRebuild: true (new native binary may be required)") });
         }
         if (m.reason) rows.push({ icon: isWarn ? c.yellow(g.warn) : c.dim(g.info), label: isWarn ? c.yellow(m.reason) : c.dim(m.reason) });
-        for (const line of formatTree(rows)) console.log(line);
+        for (const line of formatTree(rows, { maxItems: Math.max(rows.length, 1) })) console.log(line);
         for (const cf of m.conflicts) console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`CONFLICT: ${cf}`)}`);
         if (m.error) console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(`ERROR: ${m.error}`)}`);
       }
@@ -700,7 +718,7 @@ function main() {
             label: isHardError ? c.red(r.sourceError) : c.dim(r.sourceError),
           });
         }
-        for (const line of formatTree(rows)) console.log(line);
+        for (const line of formatTree(rows, { maxItems: Math.max(rows.length, 1) })) console.log(line);
       }
     }
     if (cmd === "check" && report.some((r) => r.state !== "in-sync")) {
@@ -781,9 +799,121 @@ function main() {
     return;
   }
 
-  if (cmd === "doctor") {
+  if (cmd === "init") {
+    const sub = positional[1];
+    if (sub !== "ci") {
+      throw new Error(`Unknown init target "${sub || ""}". Usage: graft init ci [--type reconcile|fanout] [--pin-major] [--verify <cmd>] [--auto-merge] [--force] [--dry-run]`);
+    }
     const { cwd } = resolveCommandRoot(flags);
-    const report = doctorMounts(cwd, { fetchRemote: Boolean(flags.fetch) });
+    const rawType = typeof flags.type === "string" ? flags.type.trim().toLowerCase() : "reconcile";
+    if (rawType !== "reconcile" && rawType !== "fanout") {
+      throw new Error(`Invalid --type "${rawType}". Expected "reconcile" or "fanout".`);
+    }
+    const res = initCiWorkflow(cwd, {
+      type: rawType as InitCiWorkflowType,
+      pinMajor: flags["pin-major"] !== false,
+      verify: typeof flags.verify === "string" ? flags.verify : undefined,
+      installCommand: typeof flags.install === "string" ? flags.install : undefined,
+      tokenSecret: typeof flags["token-secret"] === "string" ? flags["token-secret"] : undefined,
+      sshKeySecret: typeof flags["ssh-key-secret"] === "string" ? flags["ssh-key-secret"] : undefined,
+      mount: typeof flags.mount === "string" ? flags.mount : undefined,
+      branch: typeof flags.branch === "string" ? flags.branch : undefined,
+      autoMerge: Boolean(flags["auto-merge"]),
+      autoMergeUpstream: Boolean(flags["auto-merge-upstream"]),
+      force: Boolean(flags.force),
+      dryRun: Boolean(flags["dry-run"]),
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (res.dryRun) {
+      console.log(res.content);
+    } else {
+      const { c, g } = ui;
+      console.log(`${c.green(g.ok)} Generated ${c.bold(res.path)} ${c.dim(`(${res.actionRef} ${g.dot} pm=${res.detectedPackageManager})`)}`);
+      if (res.detectedVerify) {
+        console.log(`  ${c.dim(`verify: ${res.detectedVerify}`)}`);
+      }
+    }
+    return;
+  }
+
+  if (cmd === "doctor") {
+    if (typeof flags.scan === "string") {
+      const maxDepth =
+        typeof flags["max-depth"] === "string" && Number.isFinite(Number(flags["max-depth"]))
+          ? Math.max(0, Math.floor(Number(flags["max-depth"])))
+          : 2;
+      const fleet = scanFleetDoctor(path.resolve(invokeCwd, flags.scan), {
+        maxDepth,
+        fetchRemote: Boolean(flags.fetch),
+        github: Boolean(flags.github),
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(fleet, null, 2));
+      } else {
+        const { c, g, formatTree } = ui;
+        console.log(
+          `${c.bold("graft doctor --scan")} ${c.dim(`v${VERSION} (${fleet.root})`)}`,
+        );
+        console.log(
+          c.dim(
+            `Repos: ${fleet.totals.healthyRepos}/${fleet.totals.repos} healthy  ${g.dot}  Mounts: ${fleet.totals.mounts}  ${g.dot}  Workflow findings: ${fleet.totals.workflowFindings}  ${g.dot}  Warnings: ${fleet.totals.warnings}  ${g.dot}  Errors: ${fleet.totals.errors}`,
+          ),
+        );
+        const rows = fleet.repos.map((r) => {
+          const rel = path.relative(fleet.root, r.dir) || ".";
+          const stateStr = Object.entries(r.states)
+            .map(([k, v]) => `${v} ${k}`)
+            .join(", ");
+          const wfStr = r.workflowFindingCount > 0 ? `  [ci: ${r.workflowFindingCount}]` : "";
+          return {
+            icon: r.ok ? (r.workflowFindingCount > 0 ? c.yellow(g.warn) : c.green(g.ok)) : c.red(g.fail),
+            label: `${c.bold(rel)}  ${c.dim(`(${r.mountCount} mount${r.mountCount === 1 ? "" : "s"})`)}`,
+            detail: `${stateStr || "no mounts"}${wfStr}`,
+          };
+        });
+        for (const line of formatTree(rows, { maxItems: Math.max(rows.length, 1) })) console.log(line);
+      }
+      if (!fleet.ok) process.exit(1);
+      return;
+    }
+
+    const { cwd } = resolveCommandRoot(flags);
+    const wantGithub = Boolean(flags.github);
+    if (flags.fix) {
+      const preReport = wantGithub ? doctorMounts(cwd, { fetchRemote: Boolean(flags.fetch), github: false }) : null;
+      const fixReport = fixDoctorIssues(cwd, {
+        github: wantGithub,
+        pinMajor: Boolean(flags["pin-major"]),
+        dryRun: Boolean(flags["dry-run"]),
+        mountsForGitHub: preReport?.mounts ?? [],
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(fixReport, null, 2));
+      } else {
+        const { c, g } = ui;
+        const prefix = fixReport.dryRun ? "graft doctor --fix --dry-run" : "graft doctor --fix";
+        console.log(`${c.bold(prefix)} ${c.dim(`v${VERSION}`)}`);
+        if (fixReport.actions.length === 0) {
+          console.log(`${c.green(g.ok)} ${c.green("Nothing to fix.")}`);
+        } else {
+          for (const a of fixReport.actions) {
+            const tag = a.applied ? c.green(g.ok) : c.cyan(g.info);
+            console.log(`  ${tag} ${a.description}`);
+          }
+        }
+        for (const w of fixReport.warnings) {
+          console.warn(`  ${uiErr.c.yellow(uiErr.g.warn)} ${uiErr.c.yellow(w)}`);
+        }
+        for (const e of fixReport.errors) {
+          console.error(`  ${uiErr.c.red(uiErr.g.fail)} ${uiErr.c.red(e)}`);
+        }
+      }
+      if (!fixReport.ok) process.exit(1);
+      return;
+    }
+
+    const report = doctorMounts(cwd, { fetchRemote: Boolean(flags.fetch), github: wantGithub });
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
@@ -793,9 +923,13 @@ function main() {
       const cachePart = report.cache
         ? `  ${g.dot}  Cache: ${report.cache.repoCount} repo${report.cache.repoCount === 1 ? "" : "s"} (${formatBytes(report.cache.totalBytes)})`
         : "";
+      const wfPart =
+        report.workflows && report.workflows.graftWorkflowFiles.length > 0
+          ? `  ${g.dot}  Workflows: ${report.workflows.graftWorkflowFiles.length} (${report.workflows.findings.length} finding${report.workflows.findings.length === 1 ? "" : "s"})`
+          : "";
       console.log(
         c.dim(
-          `Mounts: ${report.mounts.length}  ${g.dot}  Machine links: ${report.links.machine.length}  ${g.dot}  Project links: ${report.links.projectLocal.length}${cachePart}`,
+          `Mounts: ${report.mounts.length}  ${g.dot}  Machine links: ${report.links.machine.length}  ${g.dot}  Project links: ${report.links.projectLocal.length}${cachePart}${wfPart}`,
         ),
       );
       const rows = report.mounts.map((m) => {

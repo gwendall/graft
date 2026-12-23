@@ -13,7 +13,7 @@ export function Navbar({ active }: { active?: "home" | "docs" }) {
         <Link href="/" className="flex shrink-0 items-center gap-2.5 text-[var(--ink)] no-underline">
           <GraftLogo className="h-7 w-7" />
           <span className="text-base font-semibold tracking-tight">graft</span>
-          <span className="hidden font-mono text-sm text-[var(--ink-dim)] sm:inline">v0.7.1</span>
+          <span className="hidden font-mono text-sm text-[var(--ink-dim)] sm:inline">v0.8.0</span>
         </Link>
 
         <nav aria-label="Primary" className="flex items-center gap-1 text-sm sm:gap-2">
