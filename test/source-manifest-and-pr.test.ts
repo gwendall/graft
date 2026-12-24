@@ -376,4 +376,101 @@ describe("upstream changelog, public export diff, stagedPaths, and --pr-body", (
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("collapses unchanged in-sync mounts into a <details> block while surfacing active stats and errors", () => {
+    const noopMount = (name: string) => ({
+      name,
+      repo: "acme/monorepo",
+      from: `shared/${name}`,
+      to: `vendor/${name}`,
+      ref: "main",
+      initialState: "in-sync" as const,
+      finalState: "in-sync" as const,
+      action: "noop" as const,
+      reason: null,
+      pull: null,
+      push: null,
+      conflicts: [],
+      error: null,
+    });
+
+    const md = formatReconcilePrMarkdown({
+      ok: true,
+      exitCode: 0,
+      mode: "both",
+      dryRun: false,
+      changedLocal: true,
+      pushedUpstream: false,
+      hasConflicts: false,
+      hasErrors: false,
+      mounts: [
+        noopMount("alpha"),
+        {
+          name: "http",
+          repo: "acme/monorepo",
+          from: "shared/http",
+          to: "vendor/http",
+          ref: "main",
+          initialState: "behind",
+          finalState: "in-sync",
+          action: "pulled",
+          reason: null,
+          pull: {
+            name: "http",
+            commit: "945521a7d2000000000000000000000000000000",
+            previousCommit: "2381880000000000000000000000000000000000",
+            resolvedVia: "remote-cache",
+            sourceNote: null,
+            updated: ["client.ts", "retry.ts"],
+            merged: [],
+            conflicts: [],
+            keptLocal: [],
+            removed: ["legacy.ts"],
+          },
+          push: null,
+          conflicts: [],
+          error: null,
+        },
+        noopMount("beta"),
+        {
+          name: "broken-mount",
+          repo: "acme/monorepo",
+          from: "shared/broken",
+          to: "vendor/broken",
+          ref: "main",
+          initialState: "source-error",
+          finalState: "source-error",
+          action: "error",
+          reason: null,
+          pull: null,
+          push: null,
+          conflicts: [],
+          error: "remote unreachable",
+        },
+      ],
+      verification: null,
+    });
+
+    assert.match(md.body, /\*\*http\*\*: `behind` -> `pulled` \(final: `in-sync`\) \(`2381880\.\.945521a`, 2 updated, 1 removed\)/);
+    assert.match(md.body, /\*\*broken-mount\*\*[\s\S]*Error: remote unreachable/);
+    assert.match(md.body, /<details>\n<summary>2 unchanged mounts \(already in-sync\)<\/summary>\n\n- `alpha`\n- `beta`\n<\/details>/);
+    assert.doesNotMatch(md.body, /\*\*alpha\*\*: `in-sync` -> `noop`/);
+    assert.equal(md.body.includes("\u2014"), false);
+
+    // All-unchanged report renders a concise single-line summary
+    const allNoop = formatReconcilePrMarkdown({
+      ok: true,
+      exitCode: 0,
+      mode: "both",
+      dryRun: false,
+      changedLocal: false,
+      pushedUpstream: false,
+      hasConflicts: false,
+      hasErrors: false,
+      mounts: [noopMount("alpha"), noopMount("beta")],
+      verification: null,
+    });
+    assert.match(allNoop.body, /All 2 mounts already `in-sync`\./);
+    assert.doesNotMatch(allNoop.body, /<details>/);
+  });
 });

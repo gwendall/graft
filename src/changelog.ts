@@ -3,6 +3,7 @@ import { normalizePosixRel } from "./files.js";
 import type {
   ExportDiffSummary,
   PeerDependencyCheckResult,
+  ReconcileMountResult,
   ReconcileReport,
   UpstreamCommitSummary,
 } from "./types.js";
@@ -141,6 +142,38 @@ function formatPeerDepInstallHint(issues: PeerDependencyCheckResult[]): string |
   return `pnpm add ${specs}`;
 }
 
+function isUnchangedMount(m: ReconcileMountResult): boolean {
+  return (
+    m.action === "noop" &&
+    m.initialState === "in-sync" &&
+    m.finalState === "in-sync" &&
+    m.conflicts.length === 0 &&
+    !m.reason &&
+    !m.error &&
+    (m.changelog?.length ?? 0) === 0 &&
+    (m.exportDiff?.added.length ?? 0) === 0 &&
+    (m.exportDiff?.removed.length ?? 0) === 0 &&
+    !(m.peerDependencies?.some((d) => d.status !== "ok") ?? false) &&
+    !m.nativeRebuild &&
+    !m.sourceNotes
+  );
+}
+
+function formatMountChangeSummary(m: ReconcileMountResult): string[] {
+  const stats: string[] = [];
+  if (m.pull) {
+    if (m.pull.updated.length > 0) stats.push(`${m.pull.updated.length} updated`);
+    if (m.pull.merged.length > 0) stats.push(`${m.pull.merged.length} merged`);
+    if (m.pull.removed.length > 0) stats.push(`${m.pull.removed.length} removed`);
+  }
+  if (m.push) {
+    const pushedCount = m.push.pushed.length + m.push.added.length;
+    if (pushedCount > 0) stats.push(`${pushedCount} pushed`);
+    if (m.push.deleted.length > 0) stats.push(`${m.push.deleted.length} deleted upstream`);
+  }
+  return stats;
+}
+
 /**
  * Generates a deterministic, rich GitHub Flavored Markdown PR title and body
  * for `graft reconcile` (upstream changelog, public export diff, peerDependencies,
@@ -160,16 +193,49 @@ export function formatReconcilePrMarkdown(report: ReconcileReport): { title: str
 
   const lines: string[] = ["Automated reconciliation via `graft reconcile`.", ""];
 
+  const activeMounts: ReconcileMountResult[] = [];
+  const unchangedMounts: ReconcileMountResult[] = [];
   for (const m of report.mounts) {
-    const prevShort = m.pull?.previousCommit ? m.pull.previousCommit.slice(0, 7) : null;
-    const nextShort = m.pull?.commit ? m.pull.commit.slice(0, 7) : null;
-    const range = prevShort && nextShort && prevShort !== nextShort ? ` (\`${prevShort}..${nextShort}\`)` : "";
-    lines.push(`- **${m.name}**: \`${m.initialState}\` -> \`${m.action}\` (final: \`${m.finalState}\`)${range}`);
-    if (m.conflicts.length > 0) {
-      lines.push(`  - Conflicts: ${m.conflicts.map((c) => `\`${c}\``).join(", ")}`);
+    if (isUnchangedMount(m)) unchangedMounts.push(m);
+    else activeMounts.push(m);
+  }
+
+  if (activeMounts.length === 0 && unchangedMounts.length > 0) {
+    lines.push(
+      `All ${unchangedMounts.length} mount${unchangedMounts.length === 1 ? "" : "s"} already \`in-sync\`.`,
+    );
+  } else {
+    for (const m of activeMounts) {
+      const prevShort = m.pull?.previousCommit ? m.pull.previousCommit.slice(0, 7) : null;
+      const nextShort = m.pull?.commit ? m.pull.commit.slice(0, 7) : null;
+      const details: string[] = [];
+      if (prevShort && nextShort && prevShort !== nextShort) {
+        details.push(`\`${prevShort}..${nextShort}\``);
+      }
+      details.push(...formatMountChangeSummary(m));
+      const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+      lines.push(`- **${m.name}**: \`${m.initialState}\` -> \`${m.action}\` (final: \`${m.finalState}\`)${suffix}`);
+      if (m.conflicts.length > 0) {
+        lines.push(`  - Conflicts: ${m.conflicts.map((c) => `\`${c}\``).join(", ")}`);
+      }
+      if (m.error) {
+        lines.push(`  - Error: ${m.error}`);
+      }
+      if (m.reason) {
+        lines.push(`  - Note: ${m.reason}`);
+      }
     }
-    if (m.reason) {
-      lines.push(`  - Note: ${m.reason}`);
+
+    if (unchangedMounts.length > 0) {
+      const label =
+        unchangedMounts.length === 1
+          ? "1 unchanged mount (already in-sync)"
+          : `${unchangedMounts.length} unchanged mounts (already in-sync)`;
+      lines.push("", "<details>", `<summary>${label}</summary>`, "");
+      for (const m of unchangedMounts) {
+        lines.push(`- \`${m.name}\``);
+      }
+      lines.push("</details>");
     }
   }
 
