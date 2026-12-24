@@ -100,7 +100,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - uses: gwendall/graft@v0 # floating major tag (or pin @v0.8.0)
+      - uses: gwendall/graft@v0 # floating major tag (or pin @v0.8.1)
         with:
           token: ${{ secrets.GRAFT_SYNC_TOKEN }}
           install-command: pnpm install --frozen-lockfile
