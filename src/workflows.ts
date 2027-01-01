@@ -108,6 +108,216 @@ function isGraftRelatedWorkflow(fileRel: string, content: string): boolean {
   );
 }
 
+interface SetupNodeCacheHazard {
+  cacheLineIdx: number;
+  cacheManager: string;
+  removeLineIndices: number[];
+}
+
+function lineIndent(line: string): number {
+  const m = line.match(/^(\s*)/);
+  return m ? m[1].length : 0;
+}
+
+/**
+ * Scans GitHub Actions workflow YAML line-by-line, scoped per job under `jobs:`,
+ * to find `actions/setup-node` steps configured with `cache: pnpm|npm|yarn` in the
+ * same job as `uses: gwendall/graft@` (without an unconditional install step before it).
+ */
+function findSetupNodeCacheHazards(lines: string[]): SetupNodeCacheHazard[] {
+  const hazards: SetupNodeCacheHazard[] = [];
+
+  // Find top-level `jobs:` block
+  let jobsIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^jobs:\s*(?:#.*)?$/.test(lines[i])) {
+      jobsIdx = i;
+      break;
+    }
+  }
+  if (jobsIdx === -1) return hazards;
+
+  // Partition jobs under `jobs:`
+  let jobIndent = -1;
+  const jobRanges: Array<{ start: number; end: number }> = [];
+  for (let i = jobsIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = lineIndent(line);
+    if (indent === 0) {
+      // Next top-level key after `jobs:`
+      if (jobRanges.length > 0) jobRanges[jobRanges.length - 1].end = i;
+      break;
+    }
+    if (jobIndent === -1) jobIndent = indent;
+    if (indent === jobIndent && /^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
+      if (jobRanges.length > 0) jobRanges[jobRanges.length - 1].end = i;
+      jobRanges.push({ start: i, end: lines.length });
+    }
+  }
+
+  for (const job of jobRanges) {
+    // Find `steps:` inside this job
+    let stepsIdx = -1;
+    let stepsIndent = -1;
+    for (let i = job.start + 1; i < job.end; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = lineIndent(lines[i]);
+      if (indent > jobIndent && /^steps:\s*(?:#.*)?$/.test(trimmed)) {
+        stepsIdx = i;
+        stepsIndent = indent;
+        break;
+      }
+    }
+    if (stepsIdx === -1) continue;
+
+    // Partition steps inside `steps:`
+    let stepDashIndent = -1;
+    const stepRanges: Array<{ start: number; end: number }> = [];
+    for (let i = stepsIdx + 1; i < job.end; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = lineIndent(line);
+      if (indent <= stepsIndent && !trimmed.startsWith("-")) {
+        if (stepRanges.length > 0) stepRanges[stepRanges.length - 1].end = i;
+        break;
+      }
+      if (stepDashIndent === -1 && trimmed.startsWith("-")) {
+        stepDashIndent = indent;
+      }
+      if (indent === stepDashIndent && /^-\s/.test(trimmed)) {
+        if (stepRanges.length > 0) stepRanges[stepRanges.length - 1].end = i;
+        stepRanges.push({ start: i, end: job.end });
+      }
+    }
+
+    let graftReconcileStepIdx = -1;
+    for (let s = 0; s < stepRanges.length; s++) {
+      const sr = stepRanges[s];
+      for (let i = sr.start; i < sr.end; i++) {
+        if (/^\s*(?:-\s*)?uses:\s*gwendall\/graft@[^\s#]+/.test(lines[i])) {
+          graftReconcileStepIdx = s;
+          break;
+        }
+      }
+      if (graftReconcileStepIdx !== -1) break;
+    }
+    if (graftReconcileStepIdx === -1) continue;
+
+    // Check if an unconditional package-manager install runs in a separate `run:` step before gwendall/graft
+    let hasUnconditionalInstallBeforeGraft = false;
+    for (let s = 0; s < graftReconcileStepIdx; s++) {
+      const sr = stepRanges[s];
+      let inRunBlock = false;
+      let runIndent = -1;
+      for (let i = sr.start; i < sr.end; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const indent = lineIndent(line);
+        const runMatch = line.match(/^(\s*(?:-\s*)?)run:\s*(.*)$/);
+        if (runMatch) {
+          runIndent = indent;
+          const inline = runMatch[2].trim();
+          if (inline === "|" || inline === ">" || inline === "|-" || inline === ">-") {
+            inRunBlock = true;
+          } else {
+            inRunBlock = false;
+            if (/\b(?:pnpm\s+install|npm\s+(?:ci|install)|yarn(?:\s+install)?(?:\s+--|\s*$))/.test(inline)) {
+              hasUnconditionalInstallBeforeGraft = true;
+            }
+          }
+          continue;
+        }
+        if (inRunBlock) {
+          if (indent <= runIndent) {
+            inRunBlock = false;
+          } else if (/\b(?:pnpm\s+install|npm\s+(?:ci|install)|yarn(?:\s+install)?(?:\s+--|\s*$))/.test(trimmed)) {
+            hasUnconditionalInstallBeforeGraft = true;
+          }
+        }
+      }
+    }
+    if (hasUnconditionalInstallBeforeGraft) continue;
+
+    // Inspect each `actions/setup-node` step before `gwendall/graft@`
+    for (let s = 0; s < graftReconcileStepIdx; s++) {
+      const sr = stepRanges[s];
+      let isSetupNode = false;
+      let withIdx = -1;
+      let withIndent = -1;
+      for (let i = sr.start; i < sr.end; i++) {
+        if (/^\s*(?:-\s*)?uses:\s*actions\/setup-node@[^\s#]+/.test(lines[i])) {
+          isSetupNode = true;
+        }
+        if (isSetupNode && withIdx === -1 && /^\s*with:\s*(?:#.*)?$/.test(lines[i])) {
+          withIdx = i;
+          withIndent = lineIndent(lines[i]);
+        }
+      }
+      if (!isSetupNode || withIdx === -1) continue;
+
+      let cacheLineIdx = -1;
+      let cacheManager = "";
+      const removeSet = new Set<number>();
+      let otherWithKeys = 0;
+      let keyIndent = -1;
+
+      for (let i = withIdx + 1; i < sr.end; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const indent = lineIndent(line);
+        if (indent <= withIndent) break;
+        if (keyIndent === -1) keyIndent = indent;
+        if (indent !== keyIndent) continue;
+
+        const cacheMatch = trimmed.match(/^cache:\s*["']?(pnpm|npm|yarn)["']?\s*(?:#.*)?$/i);
+        if (cacheMatch) {
+          cacheLineIdx = i;
+          cacheManager = cacheMatch[1].toLowerCase();
+          removeSet.add(i);
+          continue;
+        }
+        if (/^cache-dependency-path:\s*/.test(trimmed)) {
+          removeSet.add(i);
+          // Also remove indented multiline/list continuation lines belonging to cache-dependency-path
+          for (let j = i + 1; j < sr.end; j++) {
+            const subTrimmed = lines[j].trim();
+            if (!subTrimmed) continue;
+            if (lineIndent(lines[j]) > keyIndent) {
+              removeSet.add(j);
+              i = j;
+            } else {
+              break;
+            }
+          }
+          continue;
+        }
+        if (/^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
+          otherWithKeys++;
+        }
+      }
+
+      if (cacheLineIdx !== -1) {
+        if (otherWithKeys === 0) {
+          removeSet.add(withIdx);
+        }
+        hazards.push({
+          cacheLineIdx,
+          cacheManager,
+          removeLineIndices: [...removeSet].sort((a, b) => a - b),
+        });
+      }
+    }
+  }
+
+  return hazards;
+}
+
 /**
  * Strictly read-only audit of `.github/workflows/*.{yml,yaml}` for outdated Graft actions,
  * deprecated Node 20 GitHub Actions, fragile custom push scripts, and referenced secrets.
@@ -283,6 +493,17 @@ export function auditWorkflows(
         code: "custom-sync-script",
         message: `${rel} uses a custom sync script instead of reusable \`gwendall/graft@v${currentMajor}\` (run \`graft init ci\` to generate a standard workflow).`,
         fixable: false,
+      });
+    }
+
+    for (const hazard of findSetupNodeCacheHazards(lines)) {
+      findings.push({
+        file: rel,
+        line: hazard.cacheLineIdx + 1,
+        severity: "warning",
+        code: "setup-node-cache-with-conditional-install",
+        message: `${rel}:${hazard.cacheLineIdx + 1} configures \`actions/setup-node\` with \`cache: ${hazard.cacheManager}\` before \`gwendall/graft\` (which skips install on noop, causing Post Setup Node.js Path Validation Error on cold cache; remove via \`graft doctor --fix\`).`,
+        fixable: true,
       });
     }
   }
@@ -605,8 +826,25 @@ export function fixDoctorIssues(
       }
     }
 
+    const cacheHazards = findSetupNodeCacheHazards(lines);
+    let finalLines = lines;
+    if (cacheHazards.length > 0) {
+      const removeIdxSet = new Set<number>();
+      for (const hazard of cacheHazards) {
+        for (const idx of hazard.removeLineIndices) removeIdxSet.add(idx);
+        actions.push({
+          kind: "remove-setup-node-cache",
+          target: `${rel}:${hazard.cacheLineIdx + 1}`,
+          description: `Removed \`cache: ${hazard.cacheManager}\` from \`actions/setup-node\` in ${rel} (prevents cold-cache noop failures).`,
+          applied: !dryRun,
+        });
+      }
+      finalLines = lines.filter((_, idx) => !removeIdxSet.has(idx));
+      modified = true;
+    }
+
     if (modified && !dryRun) {
-      fs.writeFileSync(abs, lines.join("\n"), "utf8");
+      fs.writeFileSync(abs, finalLines.join("\n"), "utf8");
     }
   }
 
@@ -842,7 +1080,6 @@ jobs:
         `        uses: actions/setup-node@v5`,
         `        with:`,
         `          node-version: "22"`,
-        `          cache: "pnpm"`,
       );
     } else if (stack.pm === "bun") {
       setupSteps.push(
@@ -860,7 +1097,6 @@ jobs:
         `        uses: actions/setup-node@v5`,
         `        with:`,
         `          node-version: "22"`,
-        ...(stack.pm === "npm" ? [`          cache: "npm"`] : []),
       );
     }
 

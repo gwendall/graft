@@ -288,6 +288,7 @@ export interface GitTreeSnapshot {
 export type WorkflowFindingCode =
   | "outdated-graft-action"
   | "deprecated-node20-action"
+  | "setup-node-cache-with-conditional-install"
   | "fragile-force-with-lease"
   | "graphql-pr-edit"
   | "custom-sync-script";
@@ -364,6 +365,7 @@ export interface DoctorFixAction {
     | "remove-dead-project-link"
     | "upgrade-graft-action"
     | "upgrade-node24-action"
+    | "remove-setup-node-cache"
     | "enable-repo-auto-merge"
     | "enable-delete-branch-on-merge"
     | "close-orphan-sync-pr";
