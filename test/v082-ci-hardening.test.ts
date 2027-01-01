@@ -21,7 +21,15 @@ import {
 } from "../src/index.js";
 import type { CiSyncStateV1, GraftManifest } from "../src/index.js";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+function findRepoRoot(): string {
+  let dir = import.meta.dirname;
+  while (!fs.existsSync(path.join(dir, "action.yml")) && path.dirname(dir) !== dir) {
+    dir = path.dirname(dir);
+  }
+  return dir;
+}
+
+const REPO_ROOT = findRepoRoot();
 const SHA_A = "1".repeat(40);
 const SHA_B = "2".repeat(40);
 const SHA_C = "3".repeat(40);
@@ -629,7 +637,7 @@ describe("v0.8.2 CI state fingerprint, manual-edit protection, setup-node cache 
         const code = matches[i][1];
         const tmpFile = path.join(tmpDir, `block-${i}.${isEsm ? "mjs" : "cjs"}`);
         fs.writeFileSync(tmpFile, code, "utf8");
-        execFileSync(process.execPath, ["--check", tmpFile], { stdio: "pipe" });
+        execFileSync("node", ["--check", tmpFile], { stdio: "pipe" });
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
