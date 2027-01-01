@@ -275,12 +275,9 @@ export function formatReconcilePrMarkdown(report: ReconcileReport): { title: str
     }
   }
 
-  // Peer dependencies & native rebuild notices
+  // Peer dependencies & native rebuild notices (actionable items only)
   const depMounts = report.mounts.filter(
-    (m) =>
-      (m.peerDependencies?.some((d) => d.status !== "ok") ?? false) ||
-      Boolean(m.nativeRebuild) ||
-      Boolean(m.sourceNotes),
+    (m) => (m.peerDependencies?.some((d) => d.status !== "ok") ?? false) || Boolean(m.nativeRebuild),
   );
   if (depMounts.length > 0) {
     lines.push("", "### Dependencies & Consumer Action Required");
@@ -301,9 +298,16 @@ export function formatReconcilePrMarkdown(report: ReconcileReport): { title: str
       if (m.nativeRebuild) {
         lines.push(`- **${m.name}**: upstream marks \`nativeRebuild: true\` (a new native binary / EAS build may be required; OTA alone may not suffice).`);
       }
-      if (m.sourceNotes) {
-        lines.push(`- **${m.name}** upstream note: ${m.sourceNotes}`);
-      }
+    }
+  }
+
+  // Informational upstream notes (kept separate from action-required dependency alerts)
+  const noteMounts = report.mounts.filter((m) => Boolean(m.sourceNotes?.trim()));
+  if (noteMounts.length > 0) {
+    lines.push("", "### Upstream Notes");
+    for (const m of noteMounts) {
+      const cleanNote = String(m.sourceNotes).trim().replace(/\r?\n+/g, " ");
+      lines.push(`- **${m.name}**: ${cleanNote}`);
     }
   }
 

@@ -17,6 +17,25 @@ export {
   formatReconcilePrMarkdown,
 } from "./changelog.js";
 export {
+  computeCiConfigHash,
+  computeMountsTreeHash,
+  buildCiSyncTargets,
+  formatSyncStateComment,
+  stripSyncStateComment,
+  appendSyncStateComment,
+  parseSyncStateComment,
+  hasManualBranchEdits,
+  manifestsMatchOpenCleanPr,
+  evaluateOpenPrSkip,
+} from "./ci-state.js";
+export type {
+  CiSyncTargetState,
+  CiSyncStateV1,
+  OpenPrCheckMount,
+  EvaluateOpenPrInput,
+  EvaluateOpenPrDecision,
+} from "./ci-state.js";
+export {
   linkRepo,
   unlinkRepo,
   listLinks,
